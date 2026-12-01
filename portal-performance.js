@@ -57,11 +57,11 @@
   }
   if(!active?.record.deferred.has(id)){placeholder(box,'No product photo');return true;}return false;
  }
- function acceptPhoto(current,id,image){
+ function acceptPhoto(current,id,image,fromCache=false){
   // A status-only refresh must not discard an otherwise valid image download.
   if(active?.token!==current.token||photoKey(active.record,id)!==photoKey(current.record,id))return false;
   const item=active.record.data.items.find(i=>String(i.id)===id);if(!item)return false;
-  item.image=image;active.record.deferred.delete(id);failures.delete(failureKey(id));wanted.delete(id);boxes(id).forEach(paint);return true;
+  item.image=image;if(!fromCache)void window.JJHomeownerCache?.savePhoto(current.token,id,photoKey(current.record,id),image);active.record.deferred.delete(id);failures.delete(failureKey(id));wanted.delete(id);boxes(id).forEach(paint);return true;
  }
  function photoError(current,id){
   if(active?.token!==current.token||photoKey(active.record,id)!==photoKey(current.record,id))return;
@@ -76,16 +76,25 @@
   const keys=ids.map(failureKey);ids.forEach(id=>wanted.delete(id));
   const flight=(async()=>{
    try{
+    const id=ids[0],cached=await window.JJHomeownerCache?.photo(current.token,id,photoKey(current.record,id));
+    if(cached&&acceptPhoto(current,id,cached,true))return;
+    // Until the metadata is confirmed, only show a matching device-cached photo.
+    if(current.record.cached){ids.forEach(id=>wanted.add(id));return;}
     const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:ids},12000,true);if(r.error)throw r.error;
     ids.forEach(id=>{const value=r.data?.[id];if(typeof value==='string')acceptPhoto(current,id,value);else photoError(current,id);});
    }catch(e){if(e.name==='AbortError')ids.forEach(id=>wanted.add(id));else ids.forEach(id=>photoError(current,id));}
-   finally{keys.forEach(key=>flights.delete(key));if(wanted.size)schedule();}
+   finally{keys.forEach(key=>flights.delete(key));if(wanted.size&&!active?.record.cached)schedule();}
   })();keys.forEach(key=>flights.set(key,flight));
   // Fetch visible photos independently so one slow image does not hold a three-photo batch. Keep at most two requests in flight.
-  if(new Set(flights.values()).size<2&&wanted.size)schedule();
+  if(new Set(flights.values()).size<2&&wanted.size&&!current.record.cached)schedule();
   await flight;
  }
- window.JJPortalRead={request,imageVersion(id){const item=active?.record.data.items.find(i=>String(i.id)===String(id));return photoKey(active?.record,String(id))||item?.image||'';},setWriting(value){
+ window.JJPortalRead={request,async restore(client,token){
+  if(versions.has(token))return null;const stored=await window.JJHomeownerCache?.metadata(token);
+  if(!stored||versions.has(token)||!Array.isArray(stored.data?.items))return null;
+  const record={version:stored.version,data:stored.data,deferred:new Set(stored.deferred||[]),photoVersions:stored.photoVersions||{},cached:true};
+  versions.set(token,record);active={client,token,record};return {data:record.data,cached:true};
+ },imageVersion(id){const item=active?.record.data.items.find(i=>String(i.id)===String(id));return photoKey(active?.record,String(id))||item?.image||'';},setWriting(value){
   writing=!!value;
   if(writing){for(const controller of backgroundRequests)controller.abort();}
   else schedule();
@@ -95,7 +104,7 @@
    if(!r.error){
     const d=r.data;
     if(!d||typeof d.version!=='string'||(!d.unchanged&&!Array.isArray(d.payload?.items)))throw Error('The selections response was incomplete. Retry Refresh selections.');
-    if(d.unchanged){const cached=versions.get(token);if(!cached?.data)throw Error('Refresh selections to reload this job.');return {unchanged:true,data:cached.data};}
+    if(d.unchanged){const cached=versions.get(token);if(!cached?.data)throw Error('Refresh selections to reload this job.');cached.cached=false;return {unchanged:true,data:cached.data};}
     const deferred=new Set((d.deferredPhotos||[]).map(String)),prior=versions.get(token);
     for(const item of d.payload.items){const id=String(item.id);if(deferred.has(id)&&d.photoVersions?.[id]&&prior?.photoVersions?.[id]===d.photoVersions[id]){
      const old=prior.data.items.find(i=>String(i.id)===id);if(old?.image){item.image=old.image;deferred.delete(id);}
@@ -103,6 +112,7 @@
     versions.set(token,{version:d.version,data:d.payload,deferred,photoVersions:d.photoVersions||{}});
     if(active?.token!==token){wanted.clear();failures.clear();retryTimers.forEach(clearTimeout);retryTimers.clear();decodeFailures.clear();}
     active={client,token,record:versions.get(token)};
+    void window.JJHomeownerCache?.saveMetadata(token,active.record);
     return {data:d.payload};
    }
    if(['PGRST202','42883'].includes(r.error.code))supported=false;else throw r.error;
@@ -112,6 +122,7 @@
   return {data:r.data};
  },async ensurePhoto(id){
   id=String(id);const current=active;if(!current?.record.deferred.has(id))return;
+  const cached=await window.JJHomeownerCache?.photo(current.token,id,photoKey(current.record,id));if(cached&&acceptPhoto(current,id,cached,true))return;
   const inFlight=flights.get(failureKey(id));if(inFlight){await inFlight;if(!active?.record.deferred.has(id))return;}
   const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:[id]});if(r.error)throw r.error;
   const image=r.data?.[id];if(typeof image!=='string'||!acceptPhoto(current,id,image))throw Error('Could not load this photo. Retry before editing.');

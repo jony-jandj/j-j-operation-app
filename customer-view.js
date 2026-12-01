@@ -61,7 +61,7 @@ window.JJCustomerView={mount(host,adapter){
       if(item){const status=displayStatus(item,all);b.textContent=status;paintStatusColor(b,status);}
     });
   }
-  function paintFavorites(){paintFavoriteStatuses();host.querySelectorAll('[data-favorite]').forEach(b=>{const yes=favorites[b.dataset.favorite]===true;const i=getItems().find(i=>String(i.id)===b.dataset.favorite);b.setAttribute('aria-pressed',String(yes));b.setAttribute('aria-label',(yes?'Remove favorite: ':'Favorite: ')+(i?.title||'Selection'));b.title=yes?'Remove favorite':'Save as a favorite';b.style.setProperty('background',yes?'#e1bf6c':'#fffaf0','important');b.style.setProperty('color','#14234a','important');b.querySelector('span').textContent=yes?'★':'☆';b.disabled=!favoritesReady||favoriteBusy||!!adapter.isSaving?.();});}
+  function paintFavorites(){paintFavoriteStatuses();host.querySelectorAll('[data-favorite]').forEach(b=>{const yes=favorites[b.dataset.favorite]===true;const i=getItems().find(i=>String(i.id)===b.dataset.favorite);b.setAttribute('aria-pressed',String(yes));b.setAttribute('aria-label',(yes?'Remove favorite: ':'Favorite: ')+(i?.title||'Selection'));b.title=yes?'Remove favorite':'Save as a favorite';b.style.setProperty('background',yes?'#e1bf6c':'#fffaf0','important');b.style.setProperty('color','#14234a','important');b.querySelector('span').textContent=yes?'★':'☆';b.disabled=!favoritesReady||favoriteBusy||!!adapter.isSaving?.()||adapter.canFavorite?.()===false;});}
  async function favoriteRequest(db,args){
   const controller=new AbortController();let timer,query=db.rpc('jj_portal_favorites',args);
   if(query.abortSignal)query=query.abortSignal(controller.signal);
@@ -76,7 +76,7 @@ window.JJCustomerView={mount(host,adapter){
     finally{favoriteReading=false;}
   }
   async function toggleFavorite(id){
-    if(!favoriteAccess||!favoritesReady||favoriteBusy)return;
+    if(!favoriteAccess||!favoritesReady||favoriteBusy||adapter.canFavorite?.()===false)return;
     const previous=favorites[id]===true;favoriteGeneration++;favoriteBusy=true;paintFavorites();favoriteMessage('Saving favorite…');
     try{const {data,error}=await favoriteRequest(favoriteAccess.client,{...favoriteAccess.args,p_item:id,p_favorite:!previous,p_expected:previous});if(error)throw error;favorites=data||{};favoriteMessage(previous?'Favorite removed.':'Favorite saved.');}
     catch(e){favoriteMessage(e.message||'Could not save favorite. Please try again.');}
@@ -217,7 +217,7 @@ if(nodes.length!==root.children.length||nodes.some((n,i)=>root.children[i]!==n))
 }};
 if(/homeowner\.html$/i.test(location.pathname)){
  const root=document.getElementById('items');root.dataset.customerItems='';
- const view=window.JJCustomerView.mount(document.body,{getItems:()=>items,getGroups:()=>selectionGroups,getRules:()=>portalRules,canChoose:()=>portalRulesReady&&choiceAttempt?.phase!=='failed',getChoice:()=>choiceAttempt,onGroupDone:async(k,update)=>{if(busy||!portalRulesReady)return;busy=true;update();try{const r=await client.rpc('jj_selection_rules',{p_token:token,p_group:k,p_done:true});if(r.error)throw r.error;portalRules=r.data||{};}catch(e){msg.textContent=e.message||'Could not save. Try again.';}finally{busy=false;update();}},isLoaded:()=>portalLoaded,loadFailed:()=>portalLoadFailed,isSaving:()=>busy,favoriteAccess:{client,args:{p_token:token}}});
+ const view=window.JJCustomerView.mount(document.body,{getItems:()=>items,getGroups:()=>selectionGroups,getRules:()=>portalRules,canChoose:()=>portalRulesReady&&portalFresh&&choiceAttempt?.phase!=='failed',getChoice:()=>choiceAttempt,canFavorite:()=>portalFresh,onGroupDone:async(k,update)=>{if(busy||!portalRulesReady||!portalFresh)return;busy=true;update();try{const r=await client.rpc('jj_selection_rules',{p_token:token,p_group:k,p_done:true});if(r.error)throw r.error;portalRules=r.data||{};}catch(e){msg.textContent=e.message||'Could not save. Try again.';}finally{busy=false;update();}},isLoaded:()=>portalLoaded,loadFailed:()=>portalLoadFailed,isSaving:()=>busy,favoriteAccess:{client,args:{p_token:token}}});
  window.render=view.update;window.JJChoicePaint=view.paintChoice;
 }
 })();
