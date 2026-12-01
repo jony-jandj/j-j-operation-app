@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261201-selection-clarity';
+const CACHE_NAME = 'jj-live-20261201-selection-initials';
 const APP_SHELL = [
  './selection-photo-recovery.js','./selection-clarity.css',
  './homeowner-add-queue.js','./selection-editor-guard.js','./homeowner-photo-viewer.js',
