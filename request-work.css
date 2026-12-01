@@ -280,3 +280,6 @@ html body #jj-rw#jj-rw#jj-rw#jj-rw#jj-rw .wb-day-toggle{width:24px!important;min
 #rw-dialog#rw-dialog .rw-detail-waiting p{margin:0}
 #rw-dialog#rw-dialog .rw-detail-footer{border-top:1px solid var(--rw-line);margin-top:20px;padding-top:14px;display:flex;justify-content:flex-end}
 @media(max-width:600px){#rw-dialog#rw-dialog:has(.rw-detail){padding:16px}#rw-dialog#rw-dialog .rw-detail-head h2{font-size:22px}#rw-dialog#rw-dialog .rw-detail-job{margin-bottom:14px}#rw-dialog#rw-dialog#rw-dialog .rw-detail-description{padding:14px 16px}#rw-dialog#rw-dialog#rw-dialog .rw-detail-description .rw-description{font-size:17px}#rw-dialog#rw-dialog .rw-detail-actions button{flex:1;min-height:44px}#rw-dialog#rw-dialog .rw-detail-facts{gap:10px 16px}}
+
+/* Two-line task previews share the card's theme-aware text color. */
+html body #jj-rw#jj-rw#jj-rw#jj-rw#jj-rw .wb-card .wb-description{grid-column:1/-1;min-width:0;margin:3px 0;font-size:13px;font-weight:400;line-height:1.4;color:var(--wb-card-text)!important;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;max-height:2.8em;overflow:hidden}
