@@ -1,16 +1,16 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261201-homeowner-photo-view';
+const CACHE_NAME = 'jj-live-20261201-homeowner-release';
 const APP_SHELL = [
- './homeowner-photo-viewer.js',
+ './homeowner-add-queue.js','./selection-editor-guard.js','./homeowner-photo-viewer.js',
  './vendor/supabase-js.umd.js','./vendor/xlsx.full.min.js',
- './selection-editor-guard.js','./staff-job-sync.js','./save-conflicts.js','./portal-performance.js','./save-before-refresh.js','./operations-backup.js',
+ './staff-job-sync.js','./save-conflicts.js','./portal-performance.js','./save-before-refresh.js','./operations-backup.js',
  './selection-photo-safety.js','./lz-string.min.js','./local-backup.js',
  './selection-copy.js',
  './selection-group-rules.js',
  './homeowner-app.js','./homeowner-ready.js',
  './whole-number-controls.js','./staff-favorites.js',
  './mobile-print.js',
- './customer-simple-add.js','./homeowner-add-queue.js',
+ './customer-simple-add.js',
  './selection-group-order.js',
  './po-work-preview.js',
  './selection-print.js',
@@ -52,4 +52,3 @@ self.addEventListener('fetch', event => {
     finally{clearTimeout(timer);}
   })());
 });
-
