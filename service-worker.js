@@ -1,6 +1,7 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261201-card-preview';
+const CACHE_NAME = 'jj-live-20261201-homeowner-release';
 const APP_SHELL = [
+ './homeowner-add-queue.js','./selection-editor-guard.js','./homeowner-photo-viewer.js',
  './vendor/supabase-js.umd.js','./vendor/xlsx.full.min.js',
  './staff-job-sync.js','./save-conflicts.js','./portal-performance.js','./save-before-refresh.js','./operations-backup.js',
  './selection-photo-safety.js','./lz-string.min.js','./local-backup.js',
