@@ -1,6 +1,6 @@
 const token=new URLSearchParams(location.hash.slice(1)).get('key')||'';
 const client=window.supabase?.createClient('https://mrkvspqwqsmlnhrfllpx.supabase.co','sb_publishable_n5w6Q2b1nvsnOEcYZL2fsQ_u0gGltVk',{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
-const $=id=>document.getElementById(id),msg=$('message'),editor=$('editor'),form=$('selectionForm');let editorOpenVersion=0;let lookupGeneration=0,lookupBusy=false;let readTask=null,readEpoch=0;let portalRules={};let portalRulesReady=false;let portalLoaded=false,portalLoadFailed=false;let choiceAttempt=null;let busy=false,reading=false,items=[],selectionGroups=[],editingId=null,editingOriginal=null,optionParentId=null,photo='',photoLoading=false,photoVersion=0;
+const $=id=>document.getElementById(id),msg=$('message'),editor=$('editor'),form=$('selectionForm');let editorOpenVersion=0;let lookupGeneration=0,lookupBusy=false;let readTask=null,readEpoch=0;let portalRules={};let portalRulesReady=false;let portalLoaded=false,portalLoadFailed=false,portalFresh=false;let choiceAttempt=null;let busy=false,reading=false,items=[],selectionGroups=[],editingId=null,editingOriginal=null,optionParentId=null,photo='',photoLoading=false,photoVersion=0;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safe=u=>/^https?:\/\//i.test(u||'')?u:'';
 const safeImage=u=>safe(u)||(/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(u||'')?u:'');
@@ -51,7 +51,7 @@ async function refresh(silent=false,afterWrite=false){
  if(!hadData){publish(data);msg.textContent='Your selections are loaded. Checking choice settings…';render();}
  const rules=await rulesResult;
  if(epoch!==readEpoch)return false;
- publish(data);
+ publish(data);portalFresh=true;
  if(rules.error){
   console.warn('Selection settings unavailable',rules.error.code||rules.error.message);
   if(!portalRulesReady)msg.textContent='Your selections are loaded. Choosing is temporarily unavailable. Tap Refresh selections to try again.';
@@ -63,7 +63,7 @@ async function refresh(silent=false,afterWrite=false){
  // Avoid replacing the buttons under the homeowner's finger on unchanged polling.
  if(!silent||!hadData||!result.unchanged||beforeRules!==JSON.stringify(portalRules)||hadRules!==portalRulesReady)render();
  return true;
- }catch(e){if(epoch!==readEpoch)return false;portalLoadFailed=true;$('refresh').hidden=false;if(!silent||!hadData)msg.textContent='Could not load the latest selections. Tap Refresh selections to try again.';return false;}
+ }catch(e){if(epoch!==readEpoch)return false;portalLoadFailed=true;if(/link unavailable|invalid.*link|link.*expired|revoked/i.test(e.message||'')){portalFresh=false;portalLoaded=false;items=[];selectionGroups=[];void window.JJHomeownerCache?.forget(token);}$('refresh').hidden=false;if(!silent||!hadData)msg.textContent=portalLoaded&&!portalFresh?'Showing previously loaded selections. Connect and tap Refresh selections to check the latest choices.':'Could not load the latest selections. Tap Refresh selections to try again.';return false;}
  finally{if(epoch===readEpoch){reading=false;readTask=null;if(!portalLoaded)render();}}
  })();return readTask;
 }
@@ -76,7 +76,7 @@ function getAddQueue(){
   }});
   // Keep upload progress directly above the product list, including on phones.
   $('items').before(document.querySelector('.jj-upload-progress'));
-  addQueueTask=JJBackgroundAdds.create({scope:'homeowner:'+token,canSend:()=>!busy,
+  addQueueTask=JJBackgroundAdds.create({scope:'homeowner:'+token,canSend:()=>!busy&&portalFresh,
    onChange:panel.onChange,
    enrich:async payload=>{
     if(!payload.url)return {};
@@ -100,6 +100,7 @@ function getAddQueue(){
 function showPhoto(){photo=safeImage(photo);$('preview').src=photo;$('preview').hidden=!photo;}
 function addAnotherOption(id){const base=items.find(i=>String(i.id)===String(id));if(!base)return;optionParentId=id;openEditor(null);}
 async function openEditor(id=null){
+ if(id&&!portalFresh){msg.textContent='Wait for the latest selections before editing.';return;}
  const opening=++editorOpenVersion;
  if(id===null){const parentId=optionParentId;optionParentId=null;window.JJSimpleAdd.open({background:!!window.JJBackgroundAdds,title:parentId===null?'Add Selection':'Add Option',onSave:async (data,context)=>{if(parentId!==null){const parent=items.find(i=>String(i.id)===String(parentId));if(!parent)throw Error('This selection changed. Close and try again.');data.optionGroupId=parent.optionGroupId||parent.id;data.optionGroupTitle=parent.optionGroupTitle||parent.title;data.optionLabel='Another option';data.room=parent.room||'';data.category=parent.category||data.category;}if(window.JJBackgroundAdds)return (await getAddQueue()).enqueue(data,context.requestId);return write('add',data,context.requestId);}});return;}
 
@@ -133,7 +134,7 @@ function transientChoiceFailure(error){
   /timed?\s*out|timeout|failed to fetch|fetch failed|network|load failed|connection (?:reset|lost|closed)/i.test(error.message||'');
 }
 async function chooseItem(id,retry=false){
- if(busy||!portalRulesReady)return false;
+ if(busy||!portalRulesReady||!portalFresh)return false;
  if(retry){
   if(choiceAttempt?.phase!=='failed'||choiceAttempt.id!==String(id))return false;
  }else{
@@ -179,7 +180,7 @@ async function chooseItem(id,retry=false){
  }finally{busy=false;JJPortalRead.setWriting?.(false);render();}
 }
 async function write(action,item,requestId=null){
- if(action==='select')return chooseItem(item.id);if(busy)return false;if(action==='select'&&!portalRulesReady){msg.textContent='Tap Refresh selections before choosing.';return false;}busy=true;readEpoch++;readTask=null;reading=false;
+ if(action==='edit'&&!portalFresh){msg.textContent='Wait for the latest selections before editing.';return false;}if(action==='select')return chooseItem(item.id);if(busy)return false;if(action==='select'&&!portalRulesReady){msg.textContent='Tap Refresh selections before choosing.';return false;}busy=true;readEpoch++;readTask=null;reading=false;
  const disabled=[...document.querySelectorAll('button')].map(b=>[b,b.disabled]);
  disabled.forEach(([b])=>b.disabled=true);msg.textContent='Saving your change…';$('editorMessage').textContent='Saving…';
  try{
@@ -217,7 +218,16 @@ async function fillLink(){
  $('lookupMessage').textContent=metadata?'Product details filled. Review before saving. Pricing remains unchanged and is managed by J&J.':'Retailer could not be read. Review the details inferred from the link; add missing information manually.';
 }
 $('fillLink').onclick=fillLink;form.elements.url.addEventListener('change',fillLink);
-$('newSelection').onclick=()=>{openEditor();};$('closeEditor').onclick=closeEditor;$('cancelEditor').onclick=closeEditor;editor.addEventListener('cancel',e=>{if(busy)e.preventDefault();});$('refresh').onclick=()=>refresh();setInterval(()=>{if(!document.hidden&&!editor.open&&!document.querySelector('.jj-simple-add[open]')&&!busy)refresh(true)},8000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!editor.open&&!document.querySelector('.jj-simple-add[open]')&&!busy)refresh(true)});refresh();
+$('newSelection').onclick=()=>{openEditor();};$('closeEditor').onclick=closeEditor;$('cancelEditor').onclick=closeEditor;editor.addEventListener('cancel',e=>{if(busy)e.preventDefault();});$('refresh').onclick=()=>refresh();setInterval(()=>{if(!document.hidden&&!editor.open&&!document.querySelector('.jj-simple-add[open]')&&!busy)refresh(true)},8000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!editor.open&&!document.querySelector('.jj-simple-add[open]')&&!busy)refresh(true)});startHomeowner();
 
 
 if(window.JJBackgroundAdds&&client&&/^[a-f0-9]{64}$/.test(token))getAddQueue().catch(e=>{msg.textContent=e.message;});
+
+async function startHomeowner(){
+ let started=false;const go=()=>{if(!started){started=true;void refresh();}};
+ const timer=setTimeout(go,120);
+ try{
+  const cached=/^[a-f0-9]{64}$/.test(token)?await JJPortalRead.restore?.(client,token):null;
+  if(cached&&!portalLoaded&&!portalFresh){items=cached.data.items||[];selectionGroups=cached.data.selectionGroups||[];portalLoaded=true;$('job').textContent=(cached.data.jobName||'Your job')+' · Selections';$('refresh').hidden=false;$('newSelection').hidden=false;msg.textContent='Showing previously loaded selections while checking for updates…';render();}
+ }catch{}finally{clearTimeout(timer);go();}
+}
