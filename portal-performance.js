@@ -23,12 +23,19 @@
   if(retry){const b=document.createElement('button');b.type='button';b.textContent='Retry photo';b.onclick=retry;p.append(b);}
  }
  const decodeKey=(box,src)=>failureKey(box.dataset.itemId)+(photoKey(active?.record,box.dataset.itemId)?'':':'+src);
+ const imageWatches=new Map();
+ function watchImage(im,box,src){
+  let observer,timer;const stop=()=>{clearTimeout(timer);observer?.disconnect();imageWatches.delete(im);};imageWatches.set(im,stop);
+  const start=()=>{observer?.disconnect();timer=setTimeout(()=>{if(im.isConnected&&!im.naturalWidth)placeholder(box,'Photo is taking longer than expected. ',()=>{stop();im.remove();makeImage(box,src);});},12000);};
+  if(window.IntersectionObserver){observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))start();},{rootMargin:'200px'});observer.observe(im);}else start();
+  return stop;
+ }
  function bindImage(im,box,src){
   if(im.__jjPhotoBox===box)return;im.__jjPhotoBox=box;im.referrerPolicy='no-referrer';
-  const key=decodeKey(box,src);
-  im.onload=()=>{decodeFailures.delete(key);box.querySelector('.jj830-placeholder')?.remove();};
+  const key=decodeKey(box,src),stopWatching=watchImage(im,box,src);
+  im.onload=()=>{stopWatching();decodeFailures.delete(key);box.querySelector('.jj830-placeholder')?.remove();};
   im.onerror=()=>{
-   im.remove();const count=(decodeFailures.get(key)||0)+1;decodeFailures.set(key,count);
+   stopWatching();im.remove();const count=(decodeFailures.get(key)||0)+1;decodeFailures.set(key,count);
    const retry=()=>{if(!box.isConnected)return;placeholder(box,'Loading photo…');makeImage(box,src);};
    placeholder(box,count===1?'Retrying photo…':'Photo did not load. ',()=>{decodeFailures.delete(key);retry();});
    if(count===1)setTimeout(retry,800);
@@ -38,7 +45,7 @@
  function makeImage(box,src){
   if(box.querySelector('img'))return;
   const im=document.createElement('img');im.loading='lazy';im.decoding='async';im.alt=active?.record.data.items.find(i=>String(i.id)===box.dataset.itemId)?.title||'Product photo';
-  im.src=src;box.append(im);bindImage(im,box,src);
+  im.referrerPolicy='no-referrer';im.src=src;box.append(im);bindImage(im,box,src);
  }
  function paint(box){
   const id=box.dataset.itemId,item=active?.record.data.items.find(i=>String(i.id)===id);
@@ -64,17 +71,17 @@
  }
  async function loadVisible(){
   if(!active||writing||document.hidden||new Set(flights.values()).size>=2)return;
-  const current=active,ids=[...wanted].filter(id=>!flights.has(failureKey(id))&&current.record.deferred.has(id)&&!retryTimers.has(id)).slice(0,3);
+  const current=active,ids=[...wanted].filter(id=>!flights.has(failureKey(id))&&current.record.deferred.has(id)&&!retryTimers.has(id)).slice(0,1);
   if(!ids.length)return;
   const keys=ids.map(failureKey);ids.forEach(id=>wanted.delete(id));
   const flight=(async()=>{
    try{
-    const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:ids},20000,true);if(r.error)throw r.error;
+    const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:ids},12000,true);if(r.error)throw r.error;
     ids.forEach(id=>{const value=r.data?.[id];if(typeof value==='string')acceptPhoto(current,id,value);else photoError(current,id);});
    }catch(e){if(e.name==='AbortError')ids.forEach(id=>wanted.add(id));else ids.forEach(id=>photoError(current,id));}
    finally{keys.forEach(key=>flights.delete(key));if(wanted.size)schedule();}
   })();keys.forEach(key=>flights.set(key,flight));
-  // Each batch holds three IDs; keep at most two batches (six photos) in flight.
+  // Fetch visible photos independently so one slow image does not hold a three-photo batch. Keep at most two requests in flight.
   if(new Set(flights.values()).size<2&&wanted.size)schedule();
   await flight;
  }
@@ -109,7 +116,7 @@
   const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:[id]});if(r.error)throw r.error;
   const image=r.data?.[id];if(typeof image!=='string'||!acceptPhoto(current,id,image))throw Error('Could not load this photo. Retry before editing.');
  },hydrateImages(nextHost){
-  host=nextHost;if(!active)return;observer?.disconnect();
+  host=nextHost;if(!active)return;observer?.disconnect();for(const [im,stop] of imageWatches)if(!im.isConnected)stop();
   const visible=box=>{
    const id=box.dataset.itemId;if(paint(box))return;
    if((failures.get(failureKey(id))||0)>=2){placeholder(box,'Photo did not load. ',()=>retryPhoto(id));return;}
@@ -121,3 +128,4 @@
  window.addEventListener('online',()=>{if(!host)return;boxes().forEach(b=>{if(active?.record.deferred.has(b.dataset.itemId))retryPhoto(b.dataset.itemId);});});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule();});
 })();
+

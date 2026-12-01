@@ -1,0 +1,36 @@
+/* Scoped important layer takes priority over the older app-wide night palette. */
+@layer jjSelectionClarity {
+ @media screen {
+  html[data-preview-theme=night] #selections{--selection-panel:#193448;--selection-raised:#234359;--selection-ink:#edf3f9;--selection-muted:#c3d2df;--selection-line:#668094}
+  .jj-customer-view[data-customer-theme=night]{--selection-panel:#193448;--selection-raised:#234359;--selection-ink:#edf3f9;--selection-muted:#c3d2df;--selection-line:#668094}
+  .jj-customer-view[data-customer-theme=day]{--selection-panel:#fff;--selection-raised:#f1f4f7;--selection-ink:#14234a;--selection-muted:#4d5e72;--selection-line:#b8c5d1}
+  html[data-preview-theme=night] #selections :is(.selection-card,.selection-card-body,.selection-card-bottom),.jj-customer-view[data-customer-theme] :is(.jj830-card,.jj830-body,.jj830-group,.jj830-group-items){background:var(--selection-panel)!important;color:var(--selection-ink)!important;border-color:var(--selection-line)!important}
+  html[data-preview-theme=night] #selections :is(h2,h3,h4,.selection-price,.selection-purchased b),.jj-customer-view[data-customer-theme] :is(h2,h3,.jj830-price,.jj830-buyer b){color:var(--selection-ink)!important}
+  html[data-preview-theme=night] #selections :is(.selection-vendor,.selection-card-meta,.selection-purchased,.selection-card small,.selection-description),.jj-customer-view[data-customer-theme] :is(.jj830-vendor,.jj830-catline,.jj830-buyer,.jj830-price small,.jj830-count,.jj830-detail,.jj830-option){color:var(--selection-muted)!important}
+  .jj-customer-view[data-customer-theme] .jj830-detail{background:transparent!important}
+  html[data-preview-theme=night] #selections .selection-photo,.jj-customer-view[data-customer-theme] :is(.jj830-photo,.jj830-placeholder){background:var(--selection-raised)!important;color:var(--selection-muted)!important}
+  html[data-preview-theme=night] #selections .selection-card-actions :is(a,button),.jj-customer-view[data-customer-theme] :is(.jj830-actions a,[data-option],.jj830-add){background:#f5eddd!important;color:#14234a!important;border-color:#bca66f!important}
+  .jj-customer-view[data-customer-theme=night] [data-select]{background:#d5b66f!important;color:#14234a!important;border-color:#d5b66f!important}
+  .jj-customer-view[data-customer-theme] [data-select][aria-pressed=true]{background:#285d43!important;color:#fff!important;border-color:#83b99b!important}
+  .jj-customer-view[data-customer-theme] [data-favorite],html[data-preview-theme=night] #selections [data-staff-favorite]{background:#fff7e5!important;color:#72500c!important;border-color:#b59a62!important}
+  .jj-customer-view[data-customer-theme] [data-favorite] span{color:#72500c!important}
+  .jj-customer-view[data-customer-theme] [data-favorite][aria-pressed=true],html[data-preview-theme=night] #selections [data-staff-favorite][aria-pressed=true]{background:#e1bf6c!important;color:#14234a!important}
+  .jj-customer-view[data-customer-theme] .jj830-group-head{background:#d5b66f!important;color:#14234a!important;border-color:#b59a62!important}
+  .jj-customer-view[data-customer-theme] .jj830-group-toggle{background:transparent!important;color:#14234a!important}
+  .jj-customer-view[data-customer-theme] .jj-photo-expand,#selections .selection-photo>.jj-photo-expand{background:transparent!important;border:0!important}
+  .jj-photo-expand span,.jj-photo-recovery{background:#fff7e5!important;color:#14234a!important}
+  .jj-photo-recovery button{background:#14234a!important;color:#fff!important;border:1px solid #8aa0b6!important;min-height:44px!important}
+  .jj-customer-view[data-customer-theme] #jjCustomerGuide{background:#fff7e5!important;color:#14234a!important}
+  .jj-customer-view[data-customer-theme] #jjCustomerGuide :is(h2,h3,p,strong,span){color:#14234a!important}
+  .jj-upload-progress,.jj-simple-add{background:#fff7e5!important;color:#14234a!important}
+  .jj-upload-progress :is(h2,p,strong,small),.jj-simple-add :is(h2,p,label){color:#14234a!important}
+  .jj-simple-add input{background:#fff!important;color:#14234a!important;border-color:#8796a8!important}
+  .jj-simple-add button{background:#f5eddd!important;color:#14234a!important;border-color:#bca66f!important}
+  .jj-simple-add button[type=submit]{background:#d5b66f!important;color:#14234a!important}
+  dialog.jj-photo-viewer{background:var(--photo-bg)!important;color:var(--photo-text)!important}
+  dialog.jj-photo-viewer :is(h2,p){color:var(--photo-text)!important}
+  dialog.jj-photo-viewer :is(button,a){background:#f5eddd!important;color:#14234a!important;border-color:#b59a62!important}
+ }
+}
+
+#selections .selection-photo img[data-jj-photo-failed]{visibility:hidden!important}
