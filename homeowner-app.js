@@ -43,7 +43,8 @@ async function refresh(silent=false,afterWrite=false){
   if(choiceAttempt?.phase==='failed')reconcileChoice(choiceAttempt);
   $('job').textContent=data.jobName+' · Selections';$('refresh').hidden=false;$('newSelection').hidden=false;};
  try{
- const result=await JJPortalRead.read(client,token,{force:!silent||afterWrite||!hadData,background:!afterWrite});
+ // A restored copy can be checked by version; choosing still waits for fresh server validation.
+ const result=await JJPortalRead.read(client,token,{force:afterWrite||!hadData||(!silent&&portalFresh),background:!afterWrite});
  const data=result.data;
  if(!Array.isArray(data?.items))throw Error('Incomplete selections response');
  if(epoch!==readEpoch)return false;

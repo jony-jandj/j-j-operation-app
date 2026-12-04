@@ -79,7 +79,7 @@
     const id=ids[0],cached=await window.JJHomeownerCache?.photo(current.token,id,photoKey(current.record,id));
     if(cached&&acceptPhoto(current,id,cached,true))return;
     // Until the metadata is confirmed, only show a matching device-cached photo.
-    if(current.record.cached){ids.forEach(id=>wanted.add(id));return;}
+    if(writing||current.record.cached){ids.forEach(id=>wanted.add(id));return;}
     const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:ids},12000,true);if(r.error)throw r.error;
     ids.forEach(id=>{const value=r.data?.[id];if(typeof value==='string')acceptPhoto(current,id,value);else photoError(current,id);});
    }catch(e){if(e.name==='AbortError')ids.forEach(id=>wanted.add(id));else ids.forEach(id=>photoError(current,id));}
@@ -105,9 +105,9 @@
     const d=r.data;
     if(!d||typeof d.version!=='string'||(!d.unchanged&&!Array.isArray(d.payload?.items)))throw Error('The selections response was incomplete. Retry Refresh selections.');
     if(d.unchanged){const cached=versions.get(token);if(!cached?.data)throw Error('Refresh selections to reload this job.');cached.cached=false;return {unchanged:true,data:cached.data};}
-    const deferred=new Set((d.deferredPhotos||[]).map(String)),prior=versions.get(token);
+    const deferred=new Set((d.deferredPhotos||[]).map(String)),prior=versions.get(token),priorItems=new Map((prior?.data.items||[]).map(item=>[String(item.id),item]));
     for(const item of d.payload.items){const id=String(item.id);if(deferred.has(id)&&d.photoVersions?.[id]&&prior?.photoVersions?.[id]===d.photoVersions[id]){
-     const old=prior.data.items.find(i=>String(i.id)===id);if(old?.image){item.image=old.image;deferred.delete(id);}
+     const old=priorItems.get(id);if(old?.image){item.image=old.image;deferred.delete(id);}
     }}
     versions.set(token,{version:d.version,data:d.payload,deferred,photoVersions:d.photoVersions||{}});
     if(active?.token!==token){wanted.clear();failures.clear();retryTimers.forEach(clearTimeout);retryTimers.clear();decodeFailures.clear();}
@@ -127,16 +127,16 @@
   const r=await request(current.client,'jj_portal_photos',{p_token:current.token,p_ids:[id]});if(r.error)throw r.error;
   const image=r.data?.[id];if(typeof image!=='string'||!acceptPhoto(current,id,image))throw Error('Could not load this photo. Retry before editing.');
  },hydrateImages(nextHost){
-  host=nextHost;if(!active)return;observer?.disconnect();for(const [im,stop] of imageWatches)if(!im.isConnected)stop();
+  host=nextHost;if(!active)return;observer?.disconnect();wanted.clear();for(const [im,stop] of imageWatches)if(!im.isConnected)stop();
   const visible=box=>{
    const id=box.dataset.itemId;if(paint(box))return;
    if((failures.get(failureKey(id))||0)>=2){placeholder(box,'Photo did not load. ',()=>retryPhoto(id));return;}
    placeholder(box,'Loading photo…');wanted.add(id);schedule();
   };
-  if(typeof IntersectionObserver==='function')observer=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);visible(e.target);}},{rootMargin:'200px'});
+  // Keep observing until loaded: prioritize the group on screen, not cards scrolled past or closed.
+  if(typeof IntersectionObserver==='function')observer=new IntersectionObserver(entries=>{for(const e of entries){if(e.isIntersecting)visible(e.target);else wanted.delete(e.target.dataset.itemId);}},{rootMargin:'200px'});
   boxes().forEach(box=>{if(!paint(box)){if(observer)observer.observe(box);else visible(box);}});
  }};
  window.addEventListener('online',()=>{if(!host)return;boxes().forEach(b=>{if(active?.record.deferred.has(b.dataset.itemId))retryPhoto(b.dataset.itemId);});});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule();});
 })();
-
