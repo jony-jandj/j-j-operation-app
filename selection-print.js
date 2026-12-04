@@ -63,27 +63,72 @@ function open(options){
  checkedOption.disabled=!checkedIds.length;checkedOption.textContent='Checked items only ('+checkedIds.length+')';
  select.value=checkedIds.length?'checked':'customer';
  const updateScope=()=>{scopeNote.textContent=select.value==='checked'?'Printing only '+checkedIds.length+' checked item'+(checkedIds.length===1?'':'s')+' · '+project.name:'Print view: '+select.options[select.selectedIndex].textContent+' · '+project.name;};
- let generation=0,previewReady=false;
+ let generation=0,previewReady=false,previewTimer,requestId=0,requestController;
+ let favorites={},favoritesState='idle';
  const retry=dialog.querySelector('[data-retry]');
- frame.onload=async()=>{const token=generation,doc=frame.contentDocument;if(!doc||!audience.value||!previewReady)return;await Promise.race([Promise.all([...doc.images].map(img=>img.complete?Promise.resolve():new Promise(resolve=>{img.onload=resolve;img.onerror=resolve}))),new Promise(resolve=>setTimeout(resolve,8000))]);if(token!==generation||!dialog.isConnected)return;[...doc.images].filter(img=>!img.naturalWidth).forEach(img=>{const text=doc.createElement('span');text.textContent=img.alt==='Product photo'?'Photo unavailable':'Use product link';img.replaceWith(text)});button.disabled=false;status.textContent='';};
- async function render(){
-  const token=++generation;previewReady=false;button.disabled=true;retry.hidden=true;frame.hidden=true;updateScope();
+ function updateStatus(){
+  retry.hidden=favoritesState!=='error';
   if(!audience.value){status.textContent='Choose Homeowner or Contractor to preview your printout.';return}
-  status.textContent='Loading favorites for your printout…';
+  const ready=previewReady?'Ready to print.':'Preparing print preview…';
+  status.textContent=ready+(favoritesState==='loading'?' Checking favorite labels; you can print without waiting.':favoritesState==='error'?' Favorite labels could not load. You can still print, or retry favorites.':'');
+ }
+ function updateFavoriteNote(){
+  const doc=frame.contentDocument;
+  if(doc?.body?.dataset.jjPrintGeneration!==String(generation))return;
+  let note=doc.querySelector('[data-favorite-note]');
+  if(favoritesState==='ready'){note?.remove();return}
+  if(!note){note=doc.createElement('span');note.dataset.favoriteNote='';note.style.cssText='display:block;margin-top:6px';doc.querySelector('footer')?.append(note)}
+  note.textContent='Favorite labels have not been verified. Selection statuses are shown as saved.';
+ }
+ function render(){
+  const token=++generation;clearTimeout(previewTimer);previewReady=false;button.disabled=true;frame.hidden=true;updateScope();updateStatus();
+  if(!audience.value)return;
+  try{
+   frame.srcdoc=build(project,select.value,audience.value,favorites,checkedIds).replace('<body>','<body data-jj-print-generation="'+token+'">');frame.hidden=false;
+  }catch(error){status.textContent='The print preview could not be prepared. Try another print view or reopen it.';return}
+  // An iframe load event waits for every image, so a stalled photo must not hold printing open indefinitely.
+  const started=Date.now();
+  function prepare(){
+   if(token!==generation||!dialog.isConnected)return;
+   const doc=frame.contentDocument,elapsed=Date.now()-started;
+   if(doc?.body?.dataset.jjPrintGeneration===String(token)&&doc.readyState!=='loading'){
+    updateFavoriteNote();
+    if([...doc.images].every(img=>img.complete)||elapsed>=8000){
+     if([...doc.images].some(img=>!img.complete))frame.contentWindow.stop();
+     [...doc.images].filter(img=>!img.complete||!img.naturalWidth).forEach(img=>{const text=doc.createElement('span');text.textContent=img.alt==='Product photo'?'Photo unavailable':'Use product link';img.replaceWith(text)});
+     previewReady=true;button.disabled=false;updateStatus();return;
+    }
+   }
+   if(elapsed>=10000){status.textContent='The preview could not open. Close it and try again.';return}
+   previewTimer=setTimeout(prepare,50);
+  }
+  previewTimer=setTimeout(prepare,0);
+ }
+ async function loadFavorites(){
+  const token=++requestId;requestController?.abort();const controller=new AbortController();requestController=controller;let timer;
+  favoritesState='loading';updateStatus();updateFavoriteNote();
   try{
    const db=typeof cloudClient!=='undefined'?cloudClient:null;
-   if(!db)throw new Error('Sign in and reconnect to load favorites.');
-   const result=await Promise.race([db.rpc('jj_portal_favorites',{p_job:String(project.id)}),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Favorites took too long to load.')),15000))]);
-   // A job without a homeowner link cannot have shared favorite records.
-   const noLink=result.error?.message==='Open the current homeowner link to use favorites.';
-   if(result.error&&!noLink)throw result.error;
-   if(token!==generation||!dialog.isConnected)return;
-   previewReady=true;frame.hidden=false;status.textContent='Preparing print preview…';
-   frame.srcdoc=build(project,select.value,audience.value,noLink?{}:result.data||{},checkedIds);
-  }catch(error){if(token!==generation||!dialog.isConnected)return;status.textContent='Favorites could not load. Retry before printing so favorite labels are not missing.';retry.hidden=false;}
+   if(!db)throw new Error('Favorites are unavailable offline.');
+   let query=db.rpc('jj_portal_favorites',{p_job:String(project.id)});
+   if(typeof query.abortSignal==='function')query=query.abortSignal(controller.signal);
+   const result=await Promise.race([Promise.resolve(query),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('Favorites took too long to load.'));},6000)})]);
+   // A job without a homeowner link has no shared favorite records; other failures remain visibly unverified.
+   const noLink=result?.error?.message==='Open the current homeowner link to use favorites.';
+   if(result?.error&&!noLink)throw result.error;
+   const values=noLink?{}:result?.data??{};
+   if(!result||typeof values!=='object'||Array.isArray(values))throw new Error('Unexpected favorites response.');
+   if(token!==requestId||!dialog.isConnected)return;
+   const changed=JSON.stringify(favorites)!==JSON.stringify(values);favorites=values;favoritesState='ready';
+   if(changed)render();else{updateFavoriteNote();updateStatus()}
+  }catch(error){if(token!==requestId||!dialog.isConnected)return;favoritesState='error';updateFavoriteNote();updateStatus()}
+  finally{clearTimeout(timer);if(token===requestId)requestController=null}
  }
- retry.onclick=render;
- audience.onchange=()=>{const customer=audience.value==='homeowner';if(select.value!=='checked')select.value=customer?'customer':'selected';render()};select.onchange=render;button.onclick=()=>{if(window.JJMobilePrint?.mobile()){JJMobilePrint.open(frame.contentDocument.documentElement.outerHTML);return}frame.contentWindow.focus();frame.contentWindow.print()};dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();render();
+ retry.onclick=loadFavorites;
+ // Keep the chosen scope when changing audience. The default includes pending groups even without favorites or selected products.
+ audience.onchange=()=>{render();if(audience.value&&favoritesState==='idle')loadFavorites()};select.onchange=render;
+ button.onclick=()=>{if(!previewReady||button.disabled)return;if(window.JJMobilePrint?.mobile()){JJMobilePrint.open(frame.contentDocument.documentElement.outerHTML);return}frame.contentWindow.focus();frame.contentWindow.print()};
+ dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>{++generation;++requestId;clearTimeout(previewTimer);requestController?.abort();dialog.remove()};render();
 }
 window.JJSelectionPrint={build,open};window.exportSelectionsPdf=open;
 })();
