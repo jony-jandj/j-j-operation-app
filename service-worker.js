@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261204-selection-print';
+const CACHE_NAME = 'jj-live-20261204-mobile-print';
 const APP_SHELL = [
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',
