@@ -18,7 +18,8 @@ function deletePaymentRecord(d,id,reason){const p=d.payments[id];if(!p||p.voided
 
 let doc=null,revision=0,busy=false,mode='work',kind='Everyone',period='Bi-weekly',start=currentPayPeriod(today()),person='',job='',query='',historyStatus='Recorded',historyMethod='All',historyFrom='',historyTo='';
 const key=(p,po)=>JSON.stringify([String(p.id),String(po.id)]),clone=x=>JSON.parse(JSON.stringify(x));
-function entries(){return (state.projects||[]).flatMap(p=>(p.pos||[]).flatMap(po=>{const plan=doc?.stagePlans?.[key(p,po)];return plan?stageEntries(p,po,plan):[{p,po,key:key(p,po)}];}));}
+function projectEntries(p){return (p?.pos||[]).flatMap(po=>{const plan=doc?.stagePlans?.[key(p,po)];return plan?stageEntries(p,po,plan):[{p,po,key:key(p,po)}];});}
+function entries(){return (state.projects||[]).flatMap(projectEntries);}
 // Print ordering follows the grouped P.O. list, never checkbox or completion order.
 function printOrder(list,keyFor=x=>x.key){
  const canonical=parentGroupBuckets(entries(),x=>x).flatMap(g=>g.items);
@@ -237,7 +238,7 @@ const stageDrafts=new Map(),collapsedSplitPOs=new Set();
 function rememberStageForm(form){stageDrafts.set(form.dataset.key,{title:form.elements.stageTitle.value,description:form.elements.stageDescription.value,budgetCents:cents(form.elements.stageBudget.value),kind:form.elements.stageSub.checked?'Sub':'In-house',company:form.elements.stageCompany.value,crew:readStageCrew(form)});}
 function splitParentHTML(p,po){
  for(const f of document.querySelectorAll('[data-form="stage-edit"]'))if(f.dataset.key===editingStageKey)rememberStageForm(f);
- const parentKey=key(p,po),items=entries().filter(x=>x.parentKey===parentKey),expanded=!collapsedSplitPOs.has(parentKey),budget=items.reduce((sum,x)=>sum+payoutBudget(x),0),touchup=items.reduce((sum,x)=>sum+costEntry(x).touchup,0);
+ const parentKey=key(p,po),items=stageEntries(p,po,doc.stagePlans[parentKey]),expanded=!collapsedSplitPOs.has(parentKey),budget=items.reduce((sum,x)=>sum+payoutBudget(x),0),touchup=items.reduce((sum,x)=>sum+costEntry(x).touchup,0);
  const approvedCount=items.filter(x=>x.stage.status==='Approved').length,status=approvedCount===items.length&&items.length?'Approved':approvedCount?'Partly approved':'Draft',parentGroup=getPOParentGroup(po);
  const html=`<article class="card po jj-split-parent ${expanded?'expanded':''}"><div class="po-head" data-wp="stage-toggle" data-value="${E(parentKey)}" role="button" tabindex="0" aria-expanded="${expanded}"><div class="po-summary"><label onclick="event.stopPropagation()"><input type="checkbox" aria-label="Select P.O." data-po-id="${E(JSON.stringify(po.id))}" ${isPOSelected(po)?'checked':''} onchange="togglePOSelection(JSON.parse(this.dataset.poId),this.checked)"></label><div class="po-chevron">›</div><div class="po-title-area">${parentGroup?`<div class="po-parent-group-label">${E(parentGroup)}</div>`:""}<h4>${E(getPOBaseTitle(po))}</h4><small>Builder Cost ${money(po.builderCost)}</small><small class="jj-split-id">${E(po.id)} · ${items.length} split lines</small></div></div><div class="po-quick"><span><b>${M(budget)}</b> payout</span><span class="pill ${status==='Approved'?'pill-green':status==='Draft'?'pill-red':'pill-gold'}">${status}</span><span class="jj-split-open-label">${expanded?'Close':'Open'}</span></div></div>${expanded?`<div class="jj-split-body"><div class="jj-split-totals"><div><small>Builder cost</small><b>${money(po.builderCost)}</b></div><div><small>Combined payout</small><b>${M(budget)}</b></div><div><small>Touch-up · ${poPayoutPercent(touchup,cents(po.builderCost))}</small><b>${M(touchup)}</b></div><div><small>Reserve</small><b>${M(cents(po.builderCost)-budget-touchup)}</b></div></div><div class="section-head"><div><h3>P.O. Split</h3><small>Combined payout ${M(budget)} · 100% assigned to split lines</small></div></div><div class="jj-split-lines">${items.map((x,i)=>`<section class="jj-split-line ${x.stage.status==='Approved'?(x.stage.kind==='Sub'?'jj-split-approved-sub':'jj-split-approved-house'):''}" data-stage-key="${E(x.key)}"><div class="section-head"><span class="badge">${i===0?'Original line':'New split line'} · ${E(x.stage.status)}</span><b data-stage-budget-summary>${M(editingStageKey===x.key?(stageDrafts.get(x.key)?.budgetCents??x.stage.budgetCents):x.stage.budgetCents)}</b></div>${editingStageKey===x.key?stageFormHTML(x):`${x.stage.status==='Draft'?quickStageHTML(x):`<div class="jj-title-description"><div class="jj-inline-title"><small>P.O. title</small><h3>${E(x.stage.title||'Name this split line')}</h3></div><div><label>Description</label><div class="jj-description jj-description-scroll" tabindex="0">${E(description(x))}</div></div></div>${lockedNumbers(x)}`}<div class="jj-stage-crew-actions jj-split-footer">${x.stage.status==='Draft'?action('stage-approve',x.key,'Approve'):action('unapprove-edit',x.key,'Undo Approval')+(!doc.work[x.key]||incomplete(x.key)?action('complete',x.key,'Work complete'):'')}</div>`}</section>`).join('')}</div><div class="jj-split-footer">${action('stage-unsplit',parentKey,'Undo split')}</div></div>`:''}</article>`;
  return payoutHeaderHTML(html,po,budget);
@@ -372,7 +373,14 @@ window.addEventListener('beforeunload',e=>{if(autosaveTimers.size||document.quer
 
 function scopeSections(items){return [...new Set(items.map(x=>String(x.p.id)))].flatMap(id=>[false,true].map(material=>({label:material?'Materials':'Labor',lines:items.filter(x=>String(x.p.id)===id&&!!x.po.material===material)})).filter(section=>section.lines.length));}
 function approvedEntries(){return entries().filter(x=>x.po.status==='Approved');}
-function entry(k){return entries().find(x=>x.key===k);}
+function entry(k){
+ // Resolve just this P.O.; rebuilding every job's splits on each keystroke is expensive.
+ let ids;try{ids=JSON.parse(k);}catch{return;}
+ if(!Array.isArray(ids)||(ids.length!==2&&ids.length!==3))return;
+ const p=(state.projects||[]).find(p=>String(p.id)===ids[0]),po=p?.pos?.find(po=>String(po.id)===ids[1]);
+ if(!po)return;const plan=doc?.stagePlans?.[key(p,po)];
+ return plan?stageEntries(p,po,plan).find(x=>x.key===k):key(p,po)===k?{p,po,key:k}:undefined;
+}
 const crewNameDrafts=new Map();let crewNameFlush=null,crewNameTimer=null;
 function crewNameStatus(key,text,retry=false){
  for(const box of document.querySelectorAll('[data-key]')){if(box.dataset.key!==key||!box.querySelector('[data-crew]'))continue;
@@ -428,13 +436,13 @@ function description(x){if(typeof x.po.description==='string')return x.po.descri
 function reservePO(po){return po?.fundingSource==='job-reserve';}
 function payoutBudget(x){if(x.stage)return x.stage.budgetCents;const c=cfg(x);return reservePO(x.po)?Number(c.reserveBudgetCents??x.po.reserveBudgetCents):Math.round(cents(x.po.builderCost)*Number(c.sub?c.subPct:c.housePct??60)/100);}
 function costEntry(x){const c=cfg(x),reserve=reservePO(x.po),builder=reserve?0:cents(x.po.builderCost),sub=c.sub,baseline=reserve?0:Math.round(builder*(sub?75:60)/100),approved=x.po.status==='Approved';return {estimatedBaseline:!!(x.stage&&(!Number.isSafeInteger(x.stage.scopeBuilderCents)||x.stage.scopeEstimated)),projectId:String(x.p.id),category:x.po.parentGroup||'',costCode:x.po.costCode||'',fundingSource:reserve?'job-reserve':'estimate',kind:sub?'subs':'house',builder,baseline,committed:approved?(reserve?payoutBudget(x):alloc(x).reduce((n,a)=>n+a.amount,0)):0,pending:approved?0:(reserve?payoutBudget(x):baseline),touchup:sub||reserve?0:Math.round(builder*.05)};}
-function jobReserve(p){return entries().filter(x=>String(x.p.id)===String(p.id)).map(costEntry).reduce((n,c)=>n+c.builder-c.committed-c.pending-c.touchup,0);}
+function jobReserve(p){return projectEntries(p).map(costEntry).reduce((n,c)=>n+c.builder-c.committed-c.pending-c.touchup,0);}
 
 // P.O. overview uses current payout budgets, including drafts, not the original 60/5/35 defaults.
 // Count each parent builder cost once; reserve-funded extras have no additional builder cost.
 function poPayoutPercent(amount,builder){return Number.isFinite(amount)&&Number.isFinite(builder)&&builder>0?Number((amount/builder*100).toFixed(2))+'%':'—';}
 function poPayoutTotals(p){
- const list=entries().filter(x=>String(x.p.id)===String(p.id));
+ const list=projectEntries(p);
  const builder=(p.pos||[]).filter(po=>!reservePO(po)).reduce((sum,po)=>sum+cents(po.builderCost),0);
  const payout=list.reduce((sum,x)=>sum+payoutBudget(x),0),touchup=list.reduce((sum,x)=>sum+costEntry(x).touchup,0);
  return {builder,payout,touchup,reserve:builder-payout-touchup};
@@ -442,7 +450,7 @@ function poPayoutTotals(p){
 function payoutHeaderHTML(html,po,amount){
  const label=reservePO(po)?'from job reserve':'of builder cost';
  const badge='<span data-po-payout-percent><b>'+(!doc?'—':reservePO(po)?'':poPayoutPercent(amount,cents(po.builderCost)))+'</b> '+label+'</span>';
- const payout='<span data-po-payout-budget>'+(!doc?'Loading payout…':'<b>'+M(amount)+'</b> payout')+'</span>';
+ const payout='<span data-po-payout-budget>'+(!doc?(poLoadError?'Payout unavailable':'Loading payout…'):'<b>'+M(amount)+'</b> payout')+'</span>';
  const oldSplit=/<span><b>[^<]*<\/b> split<\/span>/;
  const hasSplit=oldSplit.test(html);
  return html.replace(/<span><b>[^<]*<\/b> (base|sub payout|reserve payout|payout)<\/span>/,()=>payout+(hasSplit?'':badge)).replace(oldSplit,()=>badge);
@@ -455,14 +463,15 @@ function refreshPOPayoutSummary(){
  [...stats.children].slice(0,3).forEach((node,i)=>{
   const [label,field]=values[i],amount=totals?.[field];
   node.querySelector('.label').textContent=label+(totals?' · '+poPayoutPercent(amount,totals.builder):'');
-  node.querySelector('.value').textContent=totals?M(amount):'Loading…';
+  node.querySelector('.value').textContent=totals?M(amount):poLoadError?'—':'Loading…';
   let detail=node.querySelector('[data-payout-basis]');if(!detail){detail=document.createElement('small');detail.dataset.payoutBasis='';node.append(detail);}
-  detail.textContent=totals?(i===0?'All P.O. budgets, including drafts':i===1?'Held separately from P.O. payouts':'Builder cost − payouts − touch-up'):'Waiting for current payout records';
+  detail.textContent=totals?(i===0?'All P.O. budgets, including drafts':i===1?'Held separately from P.O. payouts':'Builder cost − payouts − touch-up'):poLoadError?'Payout records could not load':'Waiting for current payout records';
   node.title=totals?'Percentage of '+M(totals.builder)+' total P.O. builder cost':'';
  });
  let basis=stats.nextElementSibling;
  if(!basis?.hasAttribute('data-po-summary-basis')){basis=document.createElement('p');basis.dataset.poSummaryBasis='';basis.className='help-text';stats.after(basis);}
- basis.textContent=totals?'Percentages use '+M(totals.builder)+' total P.O. builder cost for this job. Payouts include in-house, subs and reserve-funded extras. These are payout budgets, not payments already made.':'Current P.O. totals will appear when payout records finish loading.';
+ basis.textContent=totals?'Percentages use '+M(totals.builder)+' total P.O. builder cost for this job. Payouts include in-house, subs and reserve-funded extras. These are payout budgets, not payments already made.':poLoadError?'Could not load payout amounts. Your saved P.O.s are unchanged.':'Loading current payout amounts…';
+ if(!totals&&poLoadError){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-light';retry.textContent='Retry loading payouts';retry.onclick=()=>{ensurePOPayouts(true);renderPayByLine();};basis.append(' ',retry);}
 }
 
 function alloc(x){if(x.stage)return stageAlloc(x);if(reservePO(x.po)){const c=cfg(x);return stageAlloc({stage:{kind:c.sub?'Sub':'In-house',company:c.company,crew:c.splits,budgetCents:payoutBudget(x)}});}const c=cfg(x),base=Math.round(cents(x.po.builderCost)*Number(c.housePct??60)/100);return c.sub?[{person:doc?.companies?.[c.company]?.name||'Unassigned supplier / sub',companyId:c.company,pct:Number(c.subPct),amount:Math.round(cents(x.po.builderCost)*Number(c.subPct)/100)}]:(c.splits||[]).filter(s=>s.name&&Number(s.pct)>0).map(s=>({person:s.name,pct:Number(s.pct),amount:Math.round(base*Number(s.pct)/100)}));}
@@ -582,6 +591,19 @@ async function ledgerRPC(name,args){
 }
 async function waitForLedger(){while(busy)await new Promise(resolve=>setTimeout(resolve,40));}
 let ledgerLoadFlight=null;
+let poLoadTask=null,poLoadError='';
+function ensurePOPayouts(retry=false){
+ if(doc||poLoadTask||!cloudClient||(typeof cloudLoadedForUser!=='undefined'&&!cloudLoadedForUser))return poLoadTask;
+ if(poLoadError&&!retry)return;
+ poLoadError='';
+ // Opening P.O.s starts its own shared read, independently of the dashboard chart.
+ poLoadTask=load().catch(error=>{poLoadError=error?.message||'Could not load payout records';return false;}).finally(()=>{
+  poLoadTask=null;refreshPOPayoutSummary();
+  if(!doc&&poLoadError)document.querySelectorAll('#paybyline [data-po-payout-budget]').forEach(node=>{node.textContent='Payout unavailable';});
+ });
+ return poLoadTask;
+}
+window.addEventListener('online',()=>{if(document.getElementById('paybyline')?.classList.contains('active')&&poHubView==='splits')ensurePOPayouts(true);});
 function load(){if(!ledgerLoadFlight)ledgerLoadFlight=readLedger().finally(()=>{ledgerLoadFlight=null});return ledgerLoadFlight;}
 async function readLedger(){const firstLoad=!doc;if(!cloudClient)throw Error('Sign in to cloud before using Job Closeout.');const r=await ledgerRPC('jj_work_pay_read');if(r.error)throw Error((['PGRST202','42P01','42883'].includes(r.error.code)?'Job Closeout setup is missing. ':'Could not load Job Closeout. Retry Refresh; your local entries are kept. ')+(r.error.message||'Check your connection.'));if(!doc||Number(r.data.revision)>=revision){doc=r.data.document;revision=Number(r.data.revision)}if(firstLoad)renderPayByLine();return doc;}
 let ledgerNeedsRefresh=false;
@@ -705,7 +727,7 @@ function groupedCloseout(items,entryFor,renderItems,scope){const groups=parentGr
 
 function closeoutAssignment(x){const saved=effectiveWork(x.key),config=cfg(x),isSub=saved?saved.kind==='Sub':config.sub;const allocations=saved?saved.allocations:alloc(x);return {isSub,company:String((isSub?allocations[0]?.companyId:'')||config.company||''),names:[...new Set(allocations.map(a=>a.person).filter(Boolean))].join(' · ')||(isSub?'Unassigned supplier / sub':'Unassigned')};}
 
-function workflowPath(current){const p=selectedProject(),list=entries().filter(x=>String(x.p.id)===String(p.id));const pending=list.filter(x=>x.po.status!=='Approved').length,waiting=list.filter(x=>x.po.status==='Approved'&&(!doc?.work[x.key]||incomplete(x.key))).length,completed=list.filter(x=>hasBill(x.key)).length;return `<div class="rd-workflow-path" aria-label="P.O. workflow"><button class="${current==='pos'?'active':''}" onclick="JJRedesign.navigate('pos')"><b>1. P.O.s</b><span>Agree on the payout</span><strong>${pending} need approval</strong></button><button class="${current==='work'?'active':''}" onclick="JJTestWorkPay.openForJob('work')"><b>2. Job Closeout</b><span>Confirm the work is finished</span><strong>${waiting} awaiting completion</strong></button><button class="${current==='bills'?'active':''}" onclick="JJTestWorkPay.openForJob('inhouse')"><b>3. Bills</b><span>Review completed work</span><strong>${completed} with completed work</strong></button></div><div class="rd-workflow-legend"><span>Blue · In-house approved / complete</span><span>Gold · Subs approved / complete</span></div>`;}
+function workflowPath(current){const p=selectedProject(),list=projectEntries(p);const pending=list.filter(x=>x.po.status!=='Approved').length,waiting=list.filter(x=>x.po.status==='Approved'&&(!doc?.work[x.key]||incomplete(x.key))).length,completed=list.filter(x=>hasBill(x.key)).length;return `<div class="rd-workflow-path" aria-label="P.O. workflow"><button class="${current==='pos'?'active':''}" onclick="JJRedesign.navigate('pos')"><b>1. P.O.s</b><span>Agree on the payout</span><strong>${pending} need approval</strong></button><button class="${current==='work'?'active':''}" onclick="JJTestWorkPay.openForJob('work')"><b>2. Job Closeout</b><span>Confirm the work is finished</span><strong>${waiting} awaiting completion</strong></button><button class="${current==='bills'?'active':''}" onclick="JJTestWorkPay.openForJob('inhouse')"><b>3. Bills</b><span>Review completed work</span><strong>${completed} with completed work</strong></button></div><div class="rd-workflow-legend"><span>Blue · In-house approved / complete</span><span>Gold · Subs approved / complete</span></div>`;}
 function summaryBackButton(){return '<div style="margin-bottom:12px;text-align:left">'+action('back-po-splits','','← Back to P.O. Splits')+'</div>';}
 function render(){if(!doc){page.innerHTML=summaryBackButton()+'<h2>Job Closeout</h2><p>Connect to payment storage to continue.</p>'+action('refresh','','Connect / Refresh');return;}
  page.innerHTML=workflowPath(mode==='work'?'work':'bills')+summaryBackButton()+`<div class="page-title"><h2>${mode==='subs'?'Subs bills':mode==='inhouse'?'In-house bills':mode==='work'?'Job Closeout':mode==='bills'?'All bills':'Payment history'}</h2>${action('refresh','','Refresh')}${action('export','','Export payment backup')}</div><div class="toolbar">${action('mode','work','Job Closeout')}${action('mode','history','Payment history')}${action('mode','subs','Subs bills')}${action('mode','inhouse','In-house bills')}</div>`;
@@ -826,7 +848,7 @@ const originalRenderPO=renderPO;
 renderPO=function(po,i){if(hasStagePlan(selectedProject(),po)){const p=selectedProject();return reserveRender(splitParentHTML(p,po),{p,po,plan:doc.stagePlans[key(p,po)]});}const x={p:selectedProject(),po,key:key(selectedProject(),po)};const config=cfg(x),displayPO={...po,splits:config.sub?[{name:doc?.companies[config.company]?.name||'',pct:100}]:config.splits};let html=originalRenderPO(displayPO,i);if(!config.sub){const pct=Number(config.housePct??60),amount=Math.round(cents(po.builderCost)*pct/100);html=html.replace(money(po.builderCost*.6)+'</b> base',M(amount)+'</b> base').replace(/<div class="alloc-grid">[\s\S]*?<div class="section-head"/,`<div class="alloc-grid"><div class="alloc"><span>Base Crew · ${pct.toFixed(2)}%</span><b>${M(amount)}</b></div><div class="alloc"><span>Touch-up · 5%</span><b>${M(Math.round(cents(po.builderCost)*.05))}</b></div><div class="alloc"><span>Reserve · ${(95-pct).toFixed(2)}%</span><b>${M(cents(po.builderCost)-amount-Math.round(cents(po.builderCost)*.05))}</b></div></div><div class="section-head"`);}const snapshot=doc?.work[x.key];const ownerNames=snapshot?snapshot.allocations.map(a=>a.person):config.sub?[doc?.companies?.[config.company]?.name||(config.company?'Connect Job Closeout to load company':'Unassigned')]:config.splits.filter(s=>s.name&&Number(s.pct)>0).map(s=>s.name);const ownerLabel=(snapshot?.kind==='Sub'||(!snapshot&&config.sub)?(po.material?'Supplier: ':'Sub: '):'Crew: ')+([...new Set(ownerNames)].join(' · ')||'Unassigned');html=html.replace('</h4>','</h4><div class="jj-po-owner">'+E(ownerLabel)+'</div>');if(po.status==='Approved')html=html.replace('class="card po ', 'class="card po jj-po-approved ');if((snapshot?.kind|| (config.sub?'Sub':'In-house'))==='Sub')html=html.replace('class="card po ', 'class="card po jj-po-sub ');if(config.sub){html=html.replace(/<div class="alloc-grid">[\s\S]*?<div class="section-head"/,`<div class="alloc-grid"><div class="alloc"><span>Sub · ${Number(config.subPct).toFixed(2)}% of builder cost</span><b>${M(alloc(x)[0].amount)}</b></div></div><div class="section-head"`).replace(money(po.builderCost*.6)+'</b> base',M(alloc(x)[0].amount)+'</b> sub payout');}const completed=doc?.work[x.key];if(completed){html=html.replace(/<div class="split-grid"[\s\S]*?<div class="approval-trail">/, '<div class="approval-trail">');}else if(doc||po.status==='Approved'){html=html.replace(/<div class="split-grid"[\s\S]*?<div class="approval-trail">/,'<div class="approval-trail">');}const splitReason=po.status!=='Draft'?'Undo Approval before splitting this P.O.':doc&&ledgerHistoryFor(doc,x.key)?'This P.O. has work or payment history and cannot be split.':'';const splitButton='<div class="jj-stage-crew-actions">'+(splitReason?'<button class="btn" disabled>Split line</button><small>'+E(splitReason)+'</small>':action('stage-split',x.key,'Split line'))+'</div>';return payoutHeaderHTML(reserveRender(html.replace('<div class="approval-trail">',((doc||po.status==='Approved')?controls(x):'<p>'+action('connect','','Connect Job Closeout')+'</p>')+'<div class="approval-trail">').replace('<div class="po-actions">','<div class="po-actions">'+splitButton),x),po,payoutBudget(x));};
 const originalBuildNav=buildNav;buildNav=function(){originalBuildNav();topNav.insertAdjacentHTML('beforeend',`<button data-wp="open" data-value="work"><span class="nav-icon">$</span><span>Job Closeout</span></button>`);};
 const originalRenderAll=renderAll;renderAll=function(){originalRenderAll();if(doc&&page.classList.contains('active')&&!dialog.open)render();};
-const originalRenderHub=renderPayByLine;renderPayByLine=function(){originalRenderHub();refreshPOToggleLabels();refreshPOPayoutSummary();const nav=document.querySelector('#paybyline .po-hub-nav');if(nav&&poHubView==='splits'){nav.outerHTML=workflowPath('pos')+'<div class="toolbar"><button type="button" class="btn btn-light" data-po-toggle onclick="toggleAllPOCards()">Expand P.O.s</button><button type="button" class="btn btn-light" data-parent-toggle onclick="toggleAllPOParentGroups()">Collapse Parent Groups</button></div>';refreshPOToggleLabels();}};
+const originalRenderHub=renderPayByLine;renderPayByLine=function(){originalRenderHub();if(document.getElementById('paybyline')?.classList.contains('active')&&poHubView==='splits')ensurePOPayouts();refreshPOToggleLabels();refreshPOPayoutSummary();const nav=document.querySelector('#paybyline .po-hub-nav');if(nav&&poHubView==='splits'){nav.outerHTML=workflowPath('pos')+'<div class="toolbar"><button type="button" class="btn btn-light" data-po-toggle onclick="toggleAllPOCards()">Expand P.O.s</button><button type="button" class="btn btn-light" data-parent-toggle onclick="toggleAllPOParentGroups()">Collapse Parent Groups</button></div>';refreshPOToggleLabels();}};
 function lockedSelected(){return selectedPOs().some(po=>hasStagePlan(selectedProject(),po)||doc?.work[key(selectedProject(),po)]);}
 for(const name of ['updateSplit','confirmDeletePO']){const orig=window[name];window[name]=function(i,...args){if(!doc)return alert('Connect Job Closeout before editing P.O.s.');if(hasStagePlan(selectedProject(),selectedProject().pos[i])||doc?.work[key(selectedProject(),selectedProject().pos[i])]||(name==='updateSplit'&&selectedProject().pos[i]?.status==='Approved')){alert('This P.O. has completed work recorded. Its original split and payment history are protected.');return;}return orig(i,...args);};}
 undoPOApproval=async function(i){const p=selectedProject(),po=p.pos[i];if(po)return undoWorkApproval(key(p,po));};
