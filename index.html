@@ -10493,7 +10493,7 @@ function selectionImageMarkup(value){
 function selectionImageSetValue(value,name='',overwrite=true){
   const image=safeSelectionImageUrl(value);
   const field=document.getElementById('selectionEditImage');
-  if(!image || !field || (!overwrite && field.value)) return;
+  if(!field || (!image&&!overwrite) || (!overwrite && field.value)) return;
   field.value=image;
   const preview=document.getElementById('selectionImagePreview');
   if(preview) preview.innerHTML=selectionImageMarkup(image);
@@ -10527,10 +10527,18 @@ function selectionImageFile(file){
     toast('Please choose an image file');
     return;
   }
+  const imageField=document.getElementById('selectionEditImage'),imageJob=String(selectedProject()?.id);
+  const imageRequest=String(Date.now())+Math.random();
+  if(!imageField)return;
+  imageField.dataset.uploadRequest=imageRequest;
+  selectionLookupDraft?.touched.add('selectionEditImage');
+  const currentImage=()=>imageField.isConnected&&imageField===document.getElementById('selectionEditImage')&&imageField.dataset.uploadRequest===imageRequest&&String(selectedProject()?.id)===imageJob;
   const reader=new FileReader();
   reader.onload=()=>{
+    if(!currentImage())return;
     const source=new Image();
     source.onload=()=>{
+      if(!currentImage())return;
       const maxSize=1400;
       const scale=Math.min(1,maxSize/Math.max(source.naturalWidth||source.width,source.naturalHeight||source.height));
       const canvas=document.createElement('canvas');
@@ -10608,6 +10616,7 @@ function selectionCategoryFromText(value){
 }
 
 function productGuessFromUrl(url){
+  if(window.JJProduct)return window.JJProduct.guess(url);
   if(!url) return {vendor:'',title:'',category:'',model:''};
   try{
     const parsed=new URL(url);
@@ -10708,45 +10717,83 @@ function fillSelectionField(id,value,overwrite=false){
 }
 
 let selectionLookupGeneration=0;
-async function enrichSelectionEditorFromUrl(url,overwrite=false){
-  const normalized=String(url||'').trim();
-  if(!normalized) return;
-  if(!overwrite && (selectionLookupInFlight===normalized || selectionLookupCompleted===normalized)) return;
+let selectionLookupDraft=null;
+function initializeSelectionLookup(existing,guess){
+  const host=document.getElementById('selectionModalBackdrop');
+  const draft=selectionLookupDraft={auto:new Map(),touched:new Set(),jobId:String(selectedProject()?.id),existing:!!existing,url:document.getElementById('selectionEditUrl')?.value||''};
+  if(!existing)for(const [id,value] of Object.entries({selectionEditTitle:guess.title,selectionEditVendor:guess.vendor,selectionEditCategory:guess.category,selectionEditModel:guess.model}))if(value)draft.auto.set(id,value);
+  host?.querySelectorAll('[id^="selectionEdit"]').forEach(field=>{
+    const changed=()=>{if(field.id==='selectionEditUrl'){
+      selectionLookupGeneration++;selectionLookupInFlight='';selectionLookupCompleted='';
+      const button=document.getElementById('selectionFillLink');if(button){button.disabled=false;button.textContent='Fill from link';}
+    }else{draft.auto.delete(field.id);draft.touched.add(field.id);}};
+    field.addEventListener('input',changed);field.addEventListener('change',changed);
+  });
+}
+function selectionSavedProduct(url){
+  const key=window.JJProduct?.identity(url);if(!key)return null;
+  const matches=(state.projects||[]).flatMap(project=>project.selections||[]).filter(item=>window.JJProduct.identity(item.url)===key);
+  // Only product information is reused. Job quantities, choices, budgets and notes stay put.
+  const weight=item=>['title','image','model','description'].reduce((n,k)=>n+(item[k]?1:0),0);
+  const item=matches.sort((a,b)=>weight(b)-weight(a))[0];
+  return item?{title:item.title,vendor:item.vendor,category:item.category,description:item.description,model:selectionCombinedIdentifier(item.model,item.upc),image:item.image,unitPrice:item.unitPrice,priceUnit:item.priceUnit}:null;
+}
+function setSelectionPriceUnit(value){
+  const field=document.getElementById('selectionEditPrice'),hint=document.getElementById('selectionPriceUnit');
+  if(field)field.dataset.priceUnit=value||'';
+  if(hint)hint.textContent=value?'Price per '+value+' — enter quantity in '+value+'.':'';
+}
+async function enrichSelectionEditorFromUrl(url,force=false){
+  const normalized=window.JJProduct?window.JJProduct.normalize(url):safeSelectionUrl(String(url||'').trim());
+  if(!normalized){setSelectionLookupStatus('Paste a valid product link, such as lowes.com/pd/…','warn');return;}
+  if(selectionLookupInFlight===normalized||(!force&&selectionLookupCompleted===normalized))return;
+  const field=document.getElementById('selectionEditUrl'),draft=selectionLookupDraft;
+  if(!field||!draft)return;
+  field.value=normalized;
   const generation=++selectionLookupGeneration;
-  const field=document.getElementById('selectionEditUrl');
-  selectionLookupInFlight=normalized;
-  const guess=productGuessFromUrl(normalized);
-  fillSelectionField('selectionEditTitle',guess.title,overwrite);
-  fillSelectionField('selectionEditVendor',guess.vendor,overwrite);
-  fillSelectionField('selectionEditCategory',guess.category,overwrite);
-  fillSelectionField('selectionEditModel',guess.model,overwrite);
-  setSelectionLookupStatus('Reading the product link…','loading');
-  const snapshots=new Map([...document.querySelectorAll('[id^="selectionEdit"]')].map(n=>[n.id,n.value]));
-  const metadata=await fetchSelectionMetadata(normalized);
-  if(generation!==selectionLookupGeneration||!field?.isConnected||field!==document.getElementById('selectionEditUrl')||field.value.trim()!==normalized)return;
-  const fillUnchanged=(id,value,force)=>{if(document.getElementById(id)?.value===snapshots.get(id))fillSelectionField(id,value,force);};
-  if(metadata&&!metadata.blocked){
-    fillUnchanged('selectionEditTitle',metadata.title,overwrite);
-    fillUnchanged('selectionEditDescription',metadata.description,overwrite);
-    if(document.getElementById('selectionEditImage')?.value===snapshots.get('selectionEditImage'))selectionImageSetValue(metadata.image,'Image from product link',overwrite);
-    fillUnchanged('selectionEditModel',selectionCombinedIdentifier(metadata.model,metadata.upc),overwrite);
-    if(metadata.unitPrice) fillUnchanged('selectionEditPrice',metadata.unitPrice.toFixed(2),overwrite);
+  const current=()=>generation===selectionLookupGeneration&&draft===selectionLookupDraft&&field.isConnected&&field===document.getElementById('selectionEditUrl')&&field.value.trim()===normalized&&String(selectedProject()?.id)===draft.jobId;
+  if(draft.url!==normalized){
+    for(const [id,value] of draft.auto){const node=document.getElementById(id);if(node?.value===value&&!draft.touched.has(id)){node.value='';if(id==='selectionEditImage')selectionImageSetValue('','No image selected',true);if(id==='selectionEditPrice')setSelectionPriceUnit('');}}
+    draft.auto.clear();draft.url=normalized;
   }
-  const hasPrice=Number(document.getElementById('selectionEditPrice')?.value||0)>0;
-    const hasIdentifier=Boolean(document.getElementById('selectionEditModel')?.value.trim());
-    const hasDetails=Boolean(document.getElementById('selectionEditTitle')?.value.trim() && document.getElementById('selectionEditCategory')?.value.trim());
-  if(metadata?.blocked)setSelectionLookupStatus('This store blocked lookup. Check the current price and add the product photo manually.','warn');
-  else if(hasPrice && hasDetails) setSelectionLookupStatus('Product details and price found — review before saving.','success');
-  else if(hasDetails) setSelectionLookupStatus(`Product details filled${hasIdentifier?' with SKU/model or UPC':''}. This retailer did not expose a live price, so enter it below.`,'warn');
-  else setSelectionLookupStatus('We could not read this link. You can still enter the product details manually.','warn');
-  updateSelectionTotals();
-  selectionLookupCompleted=normalized;
-  if(selectionLookupInFlight===normalized) selectionLookupInFlight='';
+  const fill=(id,value)=>{
+    if(value===undefined||value===null||value==='')return false;
+    const node=document.getElementById(id);if(!node||draft.touched.has(id))return false;
+    if(node.value&&draft.auto.get(id)!==node.value)return false;
+    if(id==='selectionEditImage')selectionImageSetValue(value,'Image from product link',true);
+    else node.value=String(value);
+    draft.auto.set(id,node.value);return true;
+  };
+  const apply=metadata=>{
+    for(const [name,id] of Object.entries({title:'selectionEditTitle',vendor:'selectionEditVendor',category:'selectionEditCategory',model:'selectionEditModel',description:'selectionEditDescription',image:'selectionEditImage'}))fill(id,metadata[name]);
+    if(metadata.unitPrice!==null&&metadata.unitPrice!==undefined&&metadata.unitPrice!==''&&Number.isFinite(Number(metadata.unitPrice))&&fill('selectionEditPrice',Number(metadata.unitPrice).toFixed(2)))setSelectionPriceUnit(metadata.priceUnit||'');
+    updateSelectionTotals();
+  };
+  apply(productGuessFromUrl(normalized));
+  const saved=selectionSavedProduct(normalized);if(saved)apply(saved);
+  selectionLookupInFlight=normalized;
+  const button=document.getElementById('selectionFillLink');if(button){button.textContent='Reading…';button.disabled=true;}
+  setSelectionLookupStatus(saved?'Filled from a matching saved product. Checking the retailer for current details…':'Reading the product name, photo and details…','loading');
+  try{
+    const result=window.JJProduct?.lookupDetailed?await window.JJProduct.lookupDetailed(normalized,{force}):{status:'unavailable',data:null};
+    if(!current())return;
+    if(result.data){
+      apply(result.data);selectionLookupCompleted=normalized;
+      const missing=[];if(!document.getElementById('selectionEditTitle')?.value.trim())missing.push('product name');if(!document.getElementById('selectionEditCategory')?.value.trim())missing.push('category');if(!document.getElementById('selectionEditImage')?.value)missing.push('photo');if(document.getElementById('selectionEditPrice')?.value==='')missing.push('price');
+      setSelectionLookupStatus(missing.length?'Product lookup finished. Add the missing '+missing.join(', ')+' below; review before saving.':'Product details filled — review the name, price and quantity before saving.',missing.length?'warn':'success');
+    }else{
+      const reason={limited:'The product lookup service reached its limit.',timeout:'The retailer took too long to respond.',blocked:'This retailer did not allow the product details to be read.',unavailable:'The retailer could not be reached.'}[result.status]||'This link could not be read.';
+      setSelectionLookupStatus((saved?'Details from a matching saved product are filled in. Review its current price. ':'')+reason+' Your edits are kept. Retry lookup or fill in the missing details.','warn');
+    }
+  }catch{if(current())setSelectionLookupStatus('Could not read the product link. Your edits are kept. Retry lookup or enter the missing details.','warn');}
+  finally{
+    if(current()){selectionLookupInFlight='';if(button){button.disabled=false;button.textContent='Retry lookup';}}
+  }
 }
 
-function selectionLookupFromEditorUrl(){
+function selectionLookupFromEditorUrl(force=false){
   const url=document.getElementById('selectionEditUrl')?.value.trim()||'';
-  if(url) enrichSelectionEditorFromUrl(url,false);
+  if(url)enrichSelectionEditorFromUrl(url,force);
 }
 
 function openSelectionEditorFromLink(){
@@ -10780,8 +10827,8 @@ function openSelectionEditor(index=null,prefillUrl=''){
       <button onclick="closeSelectionEditor()" aria-label="Close">×</button>
     </div>
     <div class="selection-form">
-      <div class="selection-field full"><label>Product link</label><div class="selection-lookup-row"><input id="selectionEditUrl" type="url" value="${esc(item.url||'')}" onblur="selectionLookupFromEditorUrl()"><button type="button" onclick="selectionLookupFromEditorUrl()">Fill from link</button></div></div>
-      <div id="selectionLookupStatus" class="selection-lookup-status">Paste a product link and we’ll fill in anything the retailer makes available.</div>
+      <div class="selection-field full"><label>Product link</label><div class="selection-lookup-row"><input id="selectionEditUrl" type="url" value="${esc(item.url||'')}" onblur="selectionLookupFromEditorUrl()"><button type="button" id="selectionFillLink" onclick="selectionLookupFromEditorUrl(true)">Fill from link</button></div></div>
+      <div id="selectionLookupStatus" class="selection-lookup-status" role="status" aria-live="polite">Paste a product link and we’ll fill in anything the retailer makes available.</div>
       <div class="selection-field full"><label>Product name</label><input id="selectionEditTitle" value="${esc(item.title||'')}" placeholder="Product name"></div>
       <div class="selection-field"><label>Vendor</label><input id="selectionEditVendor" value="${esc(item.vendor||'')}" placeholder="Home Depot"></div>
       <div class="selection-field"><label>Category</label><input id="selectionEditCategory" value="${esc(item.category||'')}" placeholder="Tile, Plumbing, Vanity…"></div>
@@ -10796,7 +10843,7 @@ function openSelectionEditor(index=null,prefillUrl=''){
         <input id="selectionImageFile" type="file" accept="image/*" hidden onchange="selectionImageFileSelected(event)">
         <input id="selectionEditImage" type="hidden" value="${esc(safeSelectionImageUrl(item.image))}">
       </div></div>
-      <div class="selection-field"><label>Unit price</label><input id="selectionEditPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${item.unitPrice===null||item.unitPrice===undefined||item.unitPrice===''?'':Number(item.unitPrice)}" oninput="updateSelectionTotals()"></div>
+      <div class="selection-field"><label>Unit price</label><input id="selectionEditPrice" data-price-unit="${esc(item.priceUnit||'')}" type="number" min="0" step="0.01" inputmode="decimal" value="${item.unitPrice===null||item.unitPrice===undefined||item.unitPrice===''?'':Number(item.unitPrice)}" oninput="updateSelectionTotals()"><small id="selectionPriceUnit">${item.priceUnit?esc('Price per '+item.priceUnit+' — enter quantity in '+item.priceUnit+'.'):''}</small></div>
       <div class="selection-field"><label>Quantity</label><input id="selectionEditQuantity" type="number" min="1" step="1" value="${Math.max(1,Number(item.quantity||1))}" oninput="updateSelectionTotals()"></div>
       <div class="selection-tax-row"><label><input id="selectionEditTax" type="checkbox" ${item.addTax?'checked':''} onchange="updateSelectionTotals()"> Add taxes (8.25%)</label><span id="selectionEditTaxText">Tax: $0.00</span></div>
       <div class="selection-field"><label>Purchased by</label><select id="selectionEditPurchasedBy">${['J&J','Homeowner','Not assigned'].map(v=>`<option ${v===(item.purchasedBy||'J&J')?'selected':''}>${v}</option>`).join('')}</select></div>
@@ -10817,13 +10864,15 @@ function openSelectionEditor(index=null,prefillUrl=''){
     </div>
   </div>`;
   host.classList.add('open');
+  initializeSelectionLookup(existing,guess);
   updateSelectionTotals();
-  setTimeout(()=>document.getElementById('selectionEditTitle')?.focus(),30);
+  const initialTitle=document.getElementById('selectionEditTitle');
+  setTimeout(()=>{if(initialTitle?.isConnected&&host.classList.contains('open')&&!host.contains(document.activeElement))initialTitle.focus();},0);
   if(prefillUrl && !existing) enrichSelectionEditorFromUrl(prefillUrl,false);
 }
 
 function closeSelectionEditor(){
-  selectionLookupGeneration++;selectionLookupInFlight='';
+  selectionLookupGeneration++;selectionLookupInFlight='';selectionLookupDraft=null;
   document.getElementById('selectionModalBackdrop')?.classList.remove('open');
   selectionEditIndex=null;
 }
@@ -10872,6 +10921,7 @@ function saveSelectionEditor(){
     upc:'', // Identifiers are preserved together in model by the single-field editor.
     image:safeSelectionImageUrl(document.getElementById('selectionEditImage')?.value.trim()||''),
     unitPrice:document.getElementById('selectionEditPrice')?.value.trim()===''?null:Number(document.getElementById('selectionEditPrice')?.value),
+    priceUnit:document.getElementById('selectionEditPrice')?.dataset.priceUnit||'',
     quantity:Math.max(1,Number(document.getElementById('selectionEditQuantity')?.value||1)),
     addTax:!!document.getElementById('selectionEditTax')?.checked,
     purchasedBy:document.getElementById('selectionEditPurchasedBy')?.value||'J&J',
@@ -10887,6 +10937,7 @@ function saveSelectionEditor(){
   else if(!item.image&&previous?.imageRemovedAt)item.imageRemovedAt=previous.imageRemovedAt;
   if(selectionEditIndex===null) project.selections.push(item);
   else project.selections[selectionEditIndex]=item;
+  selectionLookupGeneration++;selectionLookupInFlight='';selectionLookupDraft=null;
   saveState(false);
   selectionEditIndex=null;
   renderAll();
@@ -11002,7 +11053,7 @@ if ('serviceWorker' in navigator) {
 </script>
 
 <!-- Selections / homeowner enhancements. This must load after the app script. -->
-<script src="./selections-metadata.js?v=20261111-multiple"></script>
+<script src="./selections-metadata.js?v=20261207-product-links"></script>
 <script src="selection-budgets.js?v=20261101-allowance"></script><script src="selection-group-order.js?v=20261021-link-photo"></script>
 <script src="./customer-view.js?v=20261204-homeowner-speed"></script>
 <script src="./homeowner-add-queue.js?v=20261126-background-add"></script><script src="./customer-simple-add.js?v=20261126-background-add"></script><script src="./customer-overlay.js?v=20261126-background-add"></script>
