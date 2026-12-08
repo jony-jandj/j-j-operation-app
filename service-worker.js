@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261208-po-preview-totals';
+const CACHE_NAME = 'jj-live-20261208-background-choices';
 const APP_SHELL = [
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',
@@ -54,4 +54,5 @@ self.addEventListener('fetch', event => {
     finally{clearTimeout(timer);}
   })());
 });
+
 
