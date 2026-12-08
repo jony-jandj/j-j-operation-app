@@ -1,98 +1,87 @@
-/* Keep both versions when two devices change the same field. */
+/* Automatic field-level synchronization. No save-approval workflow. */
 (()=>{'use strict';
- let pending=[],pendingRemote=null,dialog=null;
- const styles=document.createElement('style');styles.textContent=`
- #jj-save-conflict-dialog{box-sizing:border-box}#jj-save-conflict-dialog::backdrop{background:#040c16b8}
- #jj-save-conflict-dialog h2{font-size:22px;line-height:1.25;margin:0 0 12px}
- html[data-preview-theme=night] #jj-save-conflict-dialog{background:#172f47!important;color:#e6edf4!important}
- #jj-save-conflict-dialog label{color:inherit}#jj-save-conflict-dialog input{margin-right:8px}
- `;document.head.append(styles);
- const copy=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
- const equal=(a,b)=>cloudValuesEqual(a,b);
- const keyed=a=>Array.isArray(a)&&a.every(x=>x&&typeof x==='object'&&x.id!=null);
- function find(base,local,remote,path=[],out=[]){
-  if(equal(local,base)||equal(remote,base)||equal(local,remote))return out;
-  if((base===undefined||keyed(base))&&keyed(local)&&keyed(remote)){
-   const maps=[base||[],local,remote].map(a=>new Map(a.map(v=>[String(v.id),v])));
-   for(const id of new Set(maps.flatMap(m=>[...m.keys()])))find(...maps.map(m=>m.get(id)),[...path,{id}],out);
-  }else if(local&&remote&&typeof local==='object'&&typeof remote==='object'&&!Array.isArray(local)&&!Array.isArray(remote)){
-   const b=base&&typeof base==='object'?base:{};
-   for(const k of new Set([...Object.keys(b),...Object.keys(local),...Object.keys(remote)])){
-    if(k!=='currentUser'&&k!=='selectedProjectId')find(b[k],local[k],remote[k],[...path,k],out);
+ const META='__jjAutoSync',copy=v=>Array.isArray(v)?v.map(copy):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,copy(x)])):v,equal=(a,b)=>a===b||Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i]))||isObject(a)&&isObject(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k])),isObject=v=>v&&typeof v==='object'&&!Array.isArray(v),keyed=v=>Array.isArray(v)&&v.every(x=>isObject(x)&&x.id!=null);
+ const stable=v=>Array.isArray(v)?v.map(stable):isObject(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+ const fingerprint=v=>{const s=v===undefined?'undefined':JSON.stringify(stable(v));let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return (h>>>0).toString(36)+':'+s.length;};
+ let device;try{device=localStorage.getItem('jj-sync-device-v1');if(!device){device=crypto.randomUUID();localStorage.setItem('jj-sync-device-v1',device);}}catch{device='session-'+Math.random().toString(36).slice(2);}
+ let observed=null,sequence=0,lastTime=0,repaintTimer=null,repaintPending=null;
+ const key=path=>JSON.stringify(path),data=v=>{if(!isObject(v))return v;const out={...v};delete out[META];delete out.currentUser;delete out.selectedProjectId;return out;};
+ function valueAt(root,path){for(const k of path){root=typeof k==='object'?root?.find?.(v=>k.id!=null?String(v.id)===String(k.id):rowKey(v)===k.match):root?.[k];}return root;}
+ const atomicArrays=new Set(['splits','crew','allocations','lines','history']);
+ function indexedArray(base,local,remote,path){
+  if(![base,local,remote].every(Array.isArray)||base.length!==local.length||base.length!==remote.length||atomicArrays.has(path.at(-1)))return false;
+  if(path.at(-1)!=='precon'&&![...base,...local,...remote].every(isObject))return false;
+  const identity=x=>x?.id??x?.title??x?.line??x?.text??x?.name;
+  const ids=base.map(identity);if(ids.every(v=>v!=null)&&new Set(ids).size===ids.length){for(const side of [local,remote]){const next=side.map(identity);if(next.some((v,i)=>v!==ids[i])&&[...next].sort().join('\u0000')===[...ids].sort().join('\u0000'))return false;}}
+  return true;
+ }
+ function rowKey(row){const title=row?.title??row?.line??row?.text??row?.name;return title==null?null:JSON.stringify([String(row.parentGroup||row.parent_group||''),String(title),String(row.type||row.costType||'')]);}
+ function alignable(b,l,r,path){return !atomicArrays.has(path.at(-1))&&[b,l,r].every(a=>Array.isArray(a)&&a.every(isObject)&&a.every(x=>rowKey(x)!==null)&&new Set(a.map(rowKey)).size===a.length);}
+ function changed(before,after,path=[],out=[]){
+  if(equal(before,after))return out;
+  if(keyed(after)&&(before===undefined||keyed(before))){const a=new Map((before||[]).map(v=>[String(v.id),v])),b=new Map(after.map(v=>[String(v.id),v]));for(const id of new Set([...a.keys(),...b.keys()]))changed(a.get(id),b.get(id),[...path,{id}],out);}
+  else if(indexedArray(before,after,before,path)){for(let i=0;i<after.length;i++)changed(before[i],after[i],[...path,i],out);}
+  else if(alignable(before,after,before,path)){const a=new Map(before.map(v=>[rowKey(v),v])),b=new Map(after.map(v=>[rowKey(v),v]));for(const match of new Set([...a.keys(),...b.keys()]))changed(a.get(match),b.get(match),[...path,{match}],out);}
+  else if(isObject(before)&&isObject(after)){for(const k of new Set([...Object.keys(before),...Object.keys(after)]))if(k!==META&&k!=='currentUser'&&k!=='selectedProjectId')changed(before[k],after[k],[...path,k],out);}
+  else out.push({path,value:after});return out;
+ }
+ const compare=(a,b)=>(a?.at||0)-(b?.at||0)||(a?.seq||0)-(b?.seq||0)||String(a?.device||'').localeCompare(String(b?.device||''));
+ function fields(v){return isObject(v?.[META]?.fields)?v[META].fields:{};}
+ function bounded(map){return Object.fromEntries(Object.entries(map).filter(([,v])=>v&&Number.isFinite(v.at)&&v.at>0).sort((a,b)=>compare(b[1],a[1])).slice(0,4096));}
+ function capture(current,baseline){
+  if(!isObject(current))return;
+  const before=observed||data(baseline)||data(current),list=changed(before,data(current)),clocks={...fields(current)};
+  for(const c of list){const k=key(c.path),prior=clocks[k];lastTime=Math.max(Date.now(),lastTime+1,(prior?.at||0)+1);clocks[k]={at:lastTime,seq:++sequence,device,hash:fingerprint(c.value)};}
+  if(list.length)current[META]={version:1,fields:bounded(clocks)};
+  observed=copy(data(current));
+ }
+ function clock(root,path,fallback=0){
+  const clocks=fields(root);
+  for(let n=path.length;n>=0;n--){const p=path.slice(0,n),stamp=clocks[key(p)];if(stamp&&stamp.hash===fingerprint(valueAt(root,p)))return stamp;}
+  return {at:fallback,seq:0,device:''};
+ }
+ const memory=[],seen=new Set();let dbPromise=null,archiveTask=Promise.resolve();
+ function recoveryDB(){if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{let timer=setTimeout(()=>reject(Error('Recovery storage unavailable')),1500);try{const r=indexedDB.open('jj-auto-sync-recovery-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('copies',{keyPath:'id'});r.onsuccess=()=>{clearTimeout(timer);resolve(r.result)};r.onerror=r.onblocked=()=>{clearTimeout(timer);reject(r.error||Error('Recovery storage unavailable'))}}catch(e){clearTimeout(timer);reject(e)}});dbPromise.catch(()=>{});return dbPromise;}
+ function retain(conflicts,reason){
+  if(!conflicts.length)return;
+  const signature=fingerprint(conflicts);if(seen.has(signature))return;seen.add(signature);if(seen.size>100)seen.delete(seen.values().next().value);
+  const record={id:Date.now()+'-'+Math.random().toString(36).slice(2),at:Date.now(),type:'jj-auto-sync-recovery',reason,conflicts:copy(conflicts)};memory.unshift(record);memory.length=Math.min(memory.length,10);
+  archiveTask=archiveTask.catch(()=>{}).then(async()=>{const db=await recoveryDB();await new Promise((resolve,reject)=>{const tx=db.transaction('copies','readwrite'),s=tx.objectStore('copies');s.put(record);const r=s.getAllKeys();r.onsuccess=()=>r.result.sort().slice(0,Math.max(0,r.result.length-10)).forEach(k=>s.delete(k));tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error);});}).catch(()=>{});
+ }
+ function merge(base,local,incoming,options={}){
+  const conflicts=[],clocks={...fields(incoming)},b=data(base),l=data(local),r=data(incoming);
+  if(options.recovering&&!isObject(base)){if(!equal(l,r))retain([{path:[],base:undefined,local:l,remote:r,kept:'remote'}],'Recovered older device without a baseline');return copy(incoming);}
+  function walk(b,l,r,path){
+   if(equal(l,b))return copy(r);if(equal(r,b))return copy(l);if(equal(l,r))return copy(r);
+   const localClock=clock(local,path,0),remoteClock=clock(incoming,path,options.remoteAt||0);
+   // A removed record stays removed. Offline edits cannot silently resurrect it.
+   if(b!==undefined&&(l===undefined||r===undefined)){
+    conflicts.push({path,base:b,local:l,remote:r,kept:'removed'});const winner=l===undefined?localClock:remoteClock;if(winner.at)clocks[key(path)]={...winner,hash:fingerprint(undefined)};return undefined;
    }
-  }else out.push({path,base:copy(base),local:copy(local),remote:copy(remote)});
-  return out;
- }
- function valueAt(root,path){for(const k of path){if(root==null)return undefined;root=typeof k==='object'?root.find?.(v=>String(v.id)===k.id):root[k];}return root;}
- function put(root,path,value){
-  let node=root;
-  for(let i=0;i<path.length-1;i++){
-   const k=path[i];node=typeof k==='object'?node?.find?.(v=>String(v.id)===k.id):node?.[k];
-   if(node==null)throw Error('This item changed again. Reopen the review before saving.');
+   if(keyed(l)&&keyed(r)&&(b===undefined||keyed(b))){const maps=[b||[],l,r].map(a=>new Map(a.map(v=>[String(v.id),v]))),ids=[...new Set([...maps[2].keys(),...maps[1].keys()])];return ids.map(id=>walk(...maps.map(m=>m.get(id)),[...path,{id}])).filter(v=>v!==undefined);}
+   if(indexedArray(b,l,r,path))return l.map((_,i)=>walk(b[i],l[i],r[i],[...path,i]));
+   if(alignable(b,l,r,path)){const maps=[b,l,r].map(a=>new Map(a.map(v=>[rowKey(v),v]))),ids=[...new Set([...maps[2].keys(),...maps[1].keys()])];return ids.map(match=>walk(...maps.map(m=>m.get(match)),[...path,{match}])).filter(v=>v!==undefined);}
+   if([b,l,r].every(a=>Array.isArray(a)&&a.every(v=>typeof v==='string'))){return [...new Set([...r,...l])].filter(v=>!b.includes(v)||l.includes(v)&&r.includes(v));}
+   if(isObject(l)&&isObject(r)){const out={};for(const k of new Set([...Object.keys(b||{}),...Object.keys(l),...Object.keys(r)])){if(k===META||k==='currentUser'||k==='selectedProjectId')continue;const v=walk(b?.[k],l[k],r[k],[...path,k]);if(v!==undefined)out[k]=v;}return out;}
+   const useLocal=compare(localClock,remoteClock)>0,stamp=useLocal?localClock:remoteClock,value=useLocal?l:r;conflicts.push({path,base:b,local:l,remote:r,kept:useLocal?'local':'remote'});if(stamp.at)clocks[key(path)]={...stamp,hash:fingerprint(value)};return copy(value);
   }
-  const k=path.at(-1);
-  if(typeof k==='object'){
-   const at=node.findIndex(v=>String(v.id)===k.id);
-   if(value===undefined){if(at>=0)node.splice(at,1);}
-   else if(at>=0)node[at]=copy(value);else node.push(copy(value));
-  }else if(value===undefined)delete node[k];else node[k]=copy(value);
+  const out=walk(b,l,r,[]);
+  // Carry clocks for nonconflicting local edits too; each clock must match its value.
+  for(const [k,v]of Object.entries(fields(local))){let path;try{path=JSON.parse(k)}catch{continue}if(v?.hash===fingerprint(valueAt(out,path))&&(!clocks[k]||compare(v,clocks[k])>0))clocks[k]=v;}
+  if(isObject(out)&&Object.keys(clocks).length)out[META]={version:1,fields:bounded(clocks)};
+  if(conflicts.length)retain(conflicts,options.recovering?'Automatic startup recovery':'Automatic cross-device merge');return out;
  }
- function title(c){
-  const labels=[];let at=[];
-  for(const key of c.path){at.push(key);if(typeof key==='object'){
-   const item=valueAt(state,at)||valueAt(cloudBaseState,at)||c.remote;
-   const name=item?.name||item?.title||item?.description;
-   if(name)labels.push(String(name).slice(0,90));
-  }}
-  const last=c.path.at(-1);if(typeof last==='string')labels.push(last.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '));
-  return labels.join(' · ')||'Shared information';
+ function rebaseLedger(base,desired,latest){
+  function walk(b,l,r,path=[]){if(equal(l,b))return copy(r);if(equal(r,b)||equal(l,r))return copy(l);
+   if(path.length===2&&['work','payments','workArchive'].includes(path[0]))throw Error('This work or payment changed while saving. The latest record has been loaded; your entries are kept.');
+   if(isObject(l)&&isObject(r)){const out={};for(const k of new Set([...Object.keys(b||{}),...Object.keys(l),...Object.keys(r)])){const v=walk(b?.[k],l[k],r[k],[...path,k]);if(v!==undefined)out[k]=v;}return out;}
+   if(['configs','companies'].includes(path[0])&&l!==undefined&&r!==undefined)return copy(l);
+   throw Error('This work or payment changed while saving. The latest record has been loaded; your entries are kept.');
+  }return walk(base,desired,latest);
  }
- function preview(v){
-  if(v===undefined)return 'Removed';if(v===null||v==='')return 'Blank';
-  if(typeof v==='string'&&/^data:|^blob:/.test(v))return 'Photo or file changed';
-  if(Array.isArray(v))return v.slice(0,8).map(x=>typeof x==='object'?(x?.name||x?.title||'Item details'):String(x)).join(', ').slice(0,500);
-  if(typeof v==='object')return 'Item details changed — '+String(v.title||v.name||v.description||'review this item').slice(0,160);
-  return String(v).slice(0,500);
- }
- function button(text,action){const b=document.createElement('button');b.type='button';b.className='btn btn-light';b.textContent=text;b.onclick=action;return b;}
- function paint(){
-  let b=document.getElementById('jj-review-save-conflicts');
-  if(!b){const target=document.body;if(!target)return;b=button('Review changes',review);b.id='jj-review-save-conflicts';b.style.cssText='position:fixed;right:18px;bottom:88px;z-index:2000;max-width:calc(100vw - 36px);background:#b59a58;color:#142b3c;border:1px solid #826b30;border-radius:10px;min-height:44px;padding:10px 16px;font-weight:700';target.append(b);}
-  b.hidden=!pending.length;b.style.display=pending.length?'':'none';b.textContent=`Review changes (${pending.length})`;
- }
- function check(base,local,remote){pending=find(base,local,remote);pendingRemote=copy(remote);paint();return !pending.length;}
- function review(){
-  if(!pending.length||dialog?.open)return;
-  const choices=new Map(),captured=pending;
-  dialog=document.createElement('dialog');dialog.id='jj-save-conflict-dialog';
-  dialog.style.cssText='width:min(640px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid #b59a58;border-radius:16px;padding:22px;background:var(--card,#fff);color:var(--text,#203247)';
-  const heading=document.createElement('h2');heading.textContent='Review changes from another device';dialog.append(heading);
-  const hint=document.createElement('p');hint.textContent='Both versions are kept here. Choose which value to save for each item. Other changes will still merge.';dialog.append(hint);
-  const save=button('Save choices',()=>{
-   try{
-    if(captured!==pending)throw Error('Newer changes need review. Close and reopen this window.');
-    if(cloudSaveInFlight)throw Error('Wait for the current save to finish, then try again.');
-    // Prepare both copies before assigning either, so a stale path cannot partly apply choices.
-    const draft=Object.assign(copy(state),mergeCloudValues(cloudBaseState,sharedCloudState(state),pendingRemote)),baseline=copy(pendingRemote);
-    if(!baseline)throw Error('Reconnect before saving your choices.');
-    captured.forEach((c,i)=>put(draft,c.path,choices.get(i)==='local'?c.local:c.remote));
-    state=draft;cloudBaseState=baseline;pending=[];dialog.close();dialog.remove();dialog=null;
-    persistStateLocally();renderAll();paint();cloudRetryCount=0;queueCloudSave();
-   }catch(e){toast(e.message);}
-  });save.disabled=true;
-  captured.forEach((c,i)=>{
-   const box=document.createElement('fieldset');box.style.cssText='margin:14px 0;padding:12px;border:1px solid #8797a8;border-radius:10px';
-   const legend=document.createElement('legend');legend.textContent=title(c);box.append(legend);
-   for(const [key,label,val] of [['local','This device',c.local],['remote','Already saved',c.remote]]){
-    const row=document.createElement('label');row.style.cssText='display:block;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;cursor:pointer';
-    const radio=document.createElement('input');radio.type='radio';radio.name=`conflict-${i}`;radio.value=key;radio.onchange=()=>{choices.set(i,key);save.disabled=choices.size!==captured.length;};
-    row.append(radio,document.createTextNode(' '+label+': '+preview(val)));box.append(row);
-   }dialog.append(box);
-  });
-  const footer=document.createElement('div');footer.style.cssText='display:flex;gap:10px;justify-content:flex-end';
-  footer.append(button('Decide later',()=>{dialog.close();dialog.remove();dialog=null;}),save);dialog.append(footer);
-  dialog.addEventListener('cancel',()=>{dialog.remove();dialog=null;});document.body.append(dialog);dialog.showModal();
- }
- window.JJSaveConflicts={find,check,review,hasPending:()=>pending.length>0};
- window.addEventListener('load',paint);paint();
+ function repaint(fn){repaintPending=fn;clearTimeout(repaintTimer);const tryPaint=()=>{if(!repaintPending)return;if(typeof cloudEditorActive==='function'&&cloudEditorActive()){repaintTimer=setTimeout(tryPaint,500);return;}const run=repaintPending;repaintPending=null;run();};tryPaint();}
+ window.JJAutomaticSync={capture,observe(value){observed=copy(data(value));},merge,rebaseLedger,repaint,flushRecovery:()=>archiveTask,async recoveryCopies(){try{const db=await recoveryDB();const stored=await new Promise((resolve,reject)=>{const r=db.transaction('copies').objectStore('copies').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return stored.sort((a,b)=>b.at-a.at)}catch{return copy(memory);}}};
+ // Compatibility for earlier modules; saving never requires conflict approval.
+ window.JJSaveConflicts={check:()=>true,hasPending:()=>false,find:()=>[],review:()=>{if(typeof toast==='function')toast('Changes sync automatically. Recovery copies are kept on this device.');}};
+ document.getElementById('jj-review-save-conflicts')?.remove();document.getElementById('jj-save-conflict-dialog')?.remove();
 })();

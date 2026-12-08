@@ -289,7 +289,8 @@
 
   // Normalize IDs when merging records written by different app versions.
   const originalMergeCloudValues = mergeCloudValues;
-  mergeCloudValues = function(base, local, incoming) {
+  mergeCloudValues = function(base, local, incoming, options={}) {
+    if(window.JJAutomaticSync)return JJAutomaticSync.merge(base,local,incoming,options);
     if (Array.isArray(base) && Array.isArray(local) && Array.isArray(incoming)) {
       const keyed = base.concat(local, incoming).every(item => item && typeof item === 'object' && item.id != null);
       if (keyed) {
@@ -313,7 +314,7 @@
 
   const originalQueueCloudSave = queueCloudSave;
   queueCloudSave = function() {
-    if (!cloudApplying) {
+    if (!cloudApplying && (!cloudBaseState || !cloudValuesEqual(sharedCloudState(state),cloudBaseState))) {
       markPending();
       queueSnapshot(true);
     }
@@ -335,74 +336,21 @@
 
   const originalLoadCloudState = loadCloudState;
   loadCloudState = async function() {
-    const localBeforeLoad = clone(state);
-    let recovery = null;
-    try { recovery = await readRecord(); } catch (error) { console.warn('J&J local recovery read failed:', error); }
-    let hasPending = false;
-    try { hasPending = localStorage.getItem(PENDING_KEY) === '1' || recovery?.pending === true; }
-    catch (error) { warnStorage(error); hasPending = recovery?.pending === true; }
-    const localRecovery = Array.isArray(localBeforeLoad?.projects) ? localBeforeLoad : recovery?.state;
-    const deviceBase=window.JJLocalBackup?.recovery?.()?.base;
-    const baseline = Array.isArray(recovery?.base?.projects) ? recovery.base : Array.isArray(deviceBase?.projects) ? deviceBase : null;
-    const localUser = localBeforeLoad?.currentUser;
-
+    const localBeforeLoad=clone(state),baseline=window.JJLocalBackup?.recovery?.()?.base;
     let result;
-    try {
-      result = await originalLoadCloudState.apply(this, arguments);
-    } catch (error) {
-      const networkFailure = !navigator.onLine || /timed out|network|failed to fetch|fetch failed|name_not_resolved|offline/i.test(String(error?.message || error));
-      if (!hasPending || !Array.isArray(localRecovery?.projects) || !networkFailure) throw error;
-      state = clone(localRecovery);
-      if (USERS.some(user => user.name === localUser)) state.currentUser = localUser;
-      ensureUserData();
-      ensurePreconData();
-      if (typeof ensureSelectionsData === 'function') ensureSelectionsData();
-      persistStateLocally();
-      markPending();
-      queueSnapshot(true, state, baseline || cloudBaseState);
-      await flushSnapshot();
-      setCloudStatus('Saved on this device · waiting for connection', 'offline');
-      return undefined;
+    try{result=await originalLoadCloudState.apply(this,arguments);}
+    catch(error){
+      const networkFailure=!navigator.onLine||/timed out|network|failed to fetch|fetch failed|offline/i.test(String(error?.message||error));
+      if(!Array.isArray(localBeforeLoad?.projects)||!localBeforeLoad.projects.length||!networkFailure)throw error;
+      state=localBeforeLoad;ensureUserData();ensurePreconData();if(typeof ensureSelectionsData==='function')ensureSelectionsData();
+      persistStateLocally();markPending();queueSnapshot(true,state,baseline);void flushSnapshot().catch(warnStorage);
+      setCloudStatus('Saved on this device · reconnecting','offline');return;
     }
-    // The main loader may already have merged local edits. Its baseline is the actual cloud snapshot.
-    const cloudState = clone(cloudBaseState || sharedCloudState(state));
-
-    if (hasPending && Array.isArray(localRecovery?.projects)) {
-      // An older device may have no baseline. Review differing shared fields rather than guessing.
-      const mergeBaseline=baseline||{projects:[]};
-      const merged = mergeCloudValues(mergeBaseline, sharedCloudState(localRecovery), cloudState);
-      state = merged;
-      if (USERS.some(user => user.name === localUser)) state.currentUser = localUser;
-      ensureUserData();
-      ensurePreconData();
-      if (typeof ensureSelectionsData === 'function') ensureSelectionsData();
-      if (!state.projects.some(project => String(project.id) === String(state.selectedProjectId))) {
-        state.selectedProjectId = state.projects[0]?.id ?? null;
-      }
-      const conflicts = window.JJSaveConflicts && !window.JJSaveConflicts.check(mergeBaseline, sharedCloudState(localRecovery), cloudState);
-      cloudBaseState = conflicts ? mergeBaseline : cloudState;
-      if(conflicts) cloudLastRemoteAt=0; // The retained baseline is older; force a fresh cloud read.
-      persistStateLocally();
-
-      const needsSync = !cloudValuesEqual(sharedCloudState(state), cloudState);
-      if (needsSync) {
-        markPending();
-        setCloudStatus('Restored local changes · syncing…', 'saving');
-        queueSnapshot(true, state, cloudBaseState);
-        await flushSnapshot();
-        queueCloudSave();
-      } else {
-        clearPending();
-        queueSnapshot(false, state, cloudState);
-        await flushSnapshot();
-      }
-      return result;
-    }
-
-    clearPending();
-    queueSnapshot(false, state, cloudState);
-    flushSnapshot().catch(warnStorage);
-    return result;
+    // The primary loader already rebased recovery against the current server.
+    // Reapplying the older secondary snapshot here used to reintroduce conflicts.
+    const pending=!!cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState);
+    pending?markPending():clearPending();queueSnapshot(pending,state,cloudBaseState);void flushSnapshot().catch(warnStorage);
+    if(pending)queueCloudSave();return result;
   };
 
   const originalFinishCloudLogin = finishCloudLogin;
@@ -447,7 +395,7 @@
 
   // Keep a refresh from interrupting the brief IndexedDB write itself.
   window.addEventListener('beforeunload', event => {
-    if (!snapshotTimer && !queuedSnapshot && snapshotWritesInFlight === 0) return;
+    if ((!snapshotTimer && !queuedSnapshot && snapshotWritesInFlight === 0)||(!cloudSaveQueued&&!cloudSaveInFlight&&!window.JJTestWorkPay?.hasPendingEdits?.())) return;
     event.preventDefault();
     event.returnValue = '';
   });

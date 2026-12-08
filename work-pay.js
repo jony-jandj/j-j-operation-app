@@ -398,7 +398,7 @@ function scheduleStageAutosave(form,edited=true){
    if(!form.checkValidity()||!form.elements.stageTitle.value.trim()||!form.elements.stageDescription.value.trim()){if(status)status.textContent='Complete the required fields to save';return;}
    setStageSaveStatus(form,'Saving…');
    const saved=await saveStageForm(form,false,true);
-   if(!saved&&form.dataset.saveFailed==='true')setStageSaveStatus(form,'Not saved — your edits are still here. Retry save.',true);
+   if(!saved&&form.dataset.saveFailed==='true'){setStageSaveStatus(form,'Changes kept here — retrying automatically.',true);if(ledgerNeedsRefresh&&form.isConnected)setTimeout(()=>{if(form.isConnected&&form.dataset.saved!=='true')scheduleStageAutosave(form,false);},2000);}
  },650));
 }
 document.addEventListener('input',e=>{const f=e.target.closest?.('[data-form="stage-edit"]');if(f)scheduleStageAutosave(f)});
@@ -415,7 +415,7 @@ function entry(k){
  if(!po)return;const plan=doc?.stagePlans?.[key(p,po)];
  return plan?stageEntries(p,po,plan).find(x=>x.key===k):key(p,po)===k?{p,po,key:k}:undefined;
 }
-const crewNameDrafts=new Map();let crewNameFlush=null,crewNameTimer=null;
+const crewNameDrafts=new Map();let crewNameFlush=null,crewNameTimer=null,crewRetryDelay=1000;
 function crewNameStatus(key,text,retry=false){
  for(const box of document.querySelectorAll('[data-key]')){if(box.dataset.key!==key||!box.querySelector('[data-crew]'))continue;
  let el=box.querySelector('[data-crew-name-save]');if(!el){el=document.createElement('p');el.dataset.crewNameSave='';el.setAttribute('role','status');el.setAttribute('aria-live','polite');box.append(el);}
@@ -472,7 +472,7 @@ async function flushCrewNames(){
     if(config.sub&&config.company&&!d.companies[config.company])throw Error('Choose a current supplier / sub.');
     d.configs[key]=config;
    },false,true);
-   if(!saved){crewNameStatus(key,'P.O. changes not saved. Your entries are still here.',true);return false;}
+   if(!saved){crewNameStatus(key,'Your P.O. changes are kept here and will retry automatically.',true);clearTimeout(crewNameTimer);crewNameTimer=setTimeout(()=>flushCrewNames(),crewRetryDelay);crewRetryDelay=Math.min(30000,crewRetryDelay*2);return false;}crewRetryDelay=1000;
    const latest=crewNameDrafts.get(key);
    if(latest?.version===version){crewNameDrafts.delete(key);refreshPODraftSummary(key);crewNameStatus(key,'Saved at '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}));}
   }return true;
@@ -696,7 +696,17 @@ async function change(fn,repaint=true,keepInputs=false){
  try{
   if(!doc||ledgerNeedsRefresh){await load();ledgerNeedsRefresh=false;}
   const next=clone(doc);fn(next);
-  let r;try{r=await ledgerRPC('jj_work_pay_save',{expected_revision:revision,new_document:next});}catch(e){ledgerNeedsRefresh=true;throw e;}
+  let r;const original=clone(doc),desired=clone(next);
+  for(let attempt=0;attempt<3;attempt++){
+   try{r=await ledgerRPC('jj_work_pay_save',{expected_revision:revision,new_document:next});}
+   catch(e){ledgerNeedsRefresh=true;throw e;}
+   if(!r.error)break;
+   if(!/ledger changed on another device/i.test(r.error.message||'')||!window.JJAutomaticSync||attempt===2){ledgerNeedsRefresh=true;throw r.error;}
+   ledgerSaveNotice('Syncing the latest changes from another device…');
+   await load();
+   const rebased=JJAutomaticSync.rebaseLedger(original,desired,doc);
+   for(const k of Object.keys(next))delete next[k];Object.assign(next,rebased);
+  }
   if(r.error){ledgerNeedsRefresh=true;throw r.error;}
   const previous=doc;doc=r.data.document;revision=Number(r.data.revision);committed=true;
   let changedSplits=false;for(const x of entries()){if(x.stage)continue;const c=doc.configs[x.key];if(c&&JSON.stringify(c)!==JSON.stringify(previous?.configs?.[x.key])){if(!c.sub)x.po.splits=clone(c.splits);x.po.subs=c.sub;x.po.subPct=c.subPct;x.po.subId=c.company;changedSplits=true;}}

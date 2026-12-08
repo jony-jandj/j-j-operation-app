@@ -6241,6 +6241,7 @@ let cloudChannel=null;
 let cloudSaveTimer=null;
 let cloudApplying=false;
 let cloudLastRemoteAt=0;
+let cloudLastRemoteVersion=null;
 let cloudBaseState=null;
 let cloudSaveInFlight=false;
 let cloudSaveQueued=false;
@@ -6248,6 +6249,15 @@ let cloudRetryCount=0;
 let cloudPollTimer=null;
 let cloudPollInFlight=false;
 
+function cloudVersionStamp(value){const text=String(value||''),ms=Date.parse(text);return Number.isFinite(ms)?ms*1000+Number((text.match(/\.(\d+)/)?.[1]||'').padEnd(6,'0').slice(3,6)):0;}
+async function cloudSaveUser(){
+ if(typeof cloudClient.auth.getSession==='function'){
+  const result=await cloudSaveStep(cloudClient.auth.getSession(),'Check signed-in session');if(result.error)throw result.error;
+  const session=result.data?.session;if(!session)return null;
+  if(session.user&&Number(session.expires_at)*1000>Date.now()+10000)return session.user;
+ }
+ const result=await cloudSaveStep(cloudClient.auth.getUser(),'Cloud sign-in check');if(result.error)throw result.error;return result.data?.user||null;
+}
 function cloneCloudValue(value){
   return value==null ? value : JSON.parse(JSON.stringify(value));
 }
@@ -6264,6 +6274,7 @@ function applySharedState(next){
   state=next;
   state.currentUser=USERS.some(u=>u.name===user)?user:'Jony';
   state.selectedProjectId=state.projects?.find(p=>String(p.id)===String(selected))?.id??defaultProject()?.id??null;
+  window.JJAutomaticSync?.observe(state);
 }
 
 function cloudValuesEqual(a,b){
@@ -6277,8 +6288,9 @@ function cloudValuesEqual(a,b){
 
 // Merge at the field/item level so a remote edit to another P.O. or project is
 // kept while this browser's unsaved edit remains intact. When both people edit
-// the exact same field, keep the local draft until JJSaveConflicts reviews both versions before saving.
-function mergeCloudValues(base,local,incoming){
+// the exact same field, the newest tracked edit wins and a recovery copy is retained.
+function mergeCloudValues(base,local,incoming,options={}){
+  if(window.JJAutomaticSync)return JJAutomaticSync.merge(base,local,incoming,options);
   if(cloudValuesEqual(local,base)) return cloneCloudValue(incoming);
   if(cloudValuesEqual(incoming,base)) return cloneCloudValue(local);
 
@@ -6757,7 +6769,7 @@ async function finishCloudLogin(user){
   subscribeCloudState();
   syncUserSelector();
   renderAll();
-  setCloudStatus('Live','saved');
+  setCloudStatus(cloudLoadedForUser?'Live':'Saved on this device · reconnecting',cloudLoadedForUser?'saved':'offline');
 }
 async function loadCloudState(){
   cloudLoadedForUser=null;
@@ -6787,7 +6799,7 @@ async function loadCloudState(){
     const recovery=JJLocalBackup.recovery?.();
     const localShared=sharedCloudState(state);
     const recovered=recovery?.base?.projects
-      ?mergeCloudValues(recovery.base,localShared,remotePhotoBaseline):data.state;
+      ?mergeCloudValues(recovery.base,localShared,remotePhotoBaseline,{recovering:true,remoteAt:Date.parse(data.updated_at)||0}):localShared.projects?.length&&window.JJAutomaticSync?JJAutomaticSync.merge(undefined,localShared,remotePhotoBaseline,{recovering:true,remoteAt:Date.parse(data.updated_at)||0}):data.state;
     const restoredPhotos=JJSelectionPhotos.recover(recovered,state);
     applySharedState(recovered);
 
@@ -6802,6 +6814,7 @@ async function loadCloudState(){
     if(restoredPhotos || !cloudValuesEqual(sharedCloudState(state),remotePhotoBaseline)) cloudSaveQueued=true;
     }finally{cloudApplying=false;}
     cloudLastRemoteAt=Date.parse(data.updated_at||0)||Date.now();
+    cloudLastRemoteVersion=data.updated_at||null;
     cloudLoadedForUser=loadingUser.id;
     cloudAccountChanged=false;
     if(cloudSaveQueued) queueCloudSave();
@@ -6834,7 +6847,7 @@ async function pollCloudState(){
     if(versionError) throw versionError;
     const versionAt=Date.parse(version?.updated_at||0)||0;
     if(!versionAt || cloudSaveInFlight || cloudSaveQueued) return;
-    if(versionAt<=cloudLastRemoteAt){setCloudStatus('Live','saved');return;}
+    if(cloudVersionStamp(version?.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&versionAt<=cloudLastRemoteAt)){setCloudStatus('Live','saved');return;}
     const {data:incoming,error}=await cloudStateRequest(cloudClient
       .from('app_state')
       .select('state,updated_at')
@@ -6843,19 +6856,19 @@ async function pollCloudState(){
     if(error) throw error;
     if(!incoming?.state || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
     const incomingAt=Date.parse(incoming.updated_at||0)||0;
-    if(incomingAt<=cloudLastRemoteAt){
+    if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)){
       setCloudStatus('Live','saved');
       return;
     }
 
-    cloudLastRemoteAt=incomingAt;
+    cloudLastRemoteAt=incomingAt;cloudLastRemoteVersion=incoming.updated_at||null;
     cloudApplying=true;
     const currentLocalUser=state.currentUser;
     const localShared=sharedCloudState(state);
     const remoteShared=sharedCloudState(incoming.state);
     const mergeBase=cloudBaseState;
     const hasConflicts=!!(mergeBase&&globalThis.JJSaveConflicts&&!globalThis.JJSaveConflicts.check(mergeBase,localShared,remoteShared));
-    const merged=cloudBaseState?mergeCloudValues(cloudBaseState,localShared,remoteShared):remoteShared;
+    const merged=cloudBaseState?mergeCloudValues(cloudBaseState,localShared,remoteShared,{remoteAt:incomingAt}):remoteShared;
     JJSelectionPhotos.recover(merged,state);
     applySharedState(merged);
     if(USERS.some(user=>user.name===currentLocalUser)) state.currentUser=currentLocalUser;
@@ -6900,9 +6913,9 @@ function subscribeCloudState(){
         if(!incoming?.state || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
 
         const incomingAt=Date.parse(incoming.updated_at||0)||Date.now();
-        if(incomingAt<=cloudLastRemoteAt) return;
+        if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)) return;
 
-        cloudLastRemoteAt=incomingAt;
+        cloudLastRemoteAt=incomingAt;cloudLastRemoteVersion=incoming.updated_at||null;
         cloudApplying=true;
 
         const currentLocalUser=state.currentUser;
@@ -6911,7 +6924,7 @@ function subscribeCloudState(){
     const mergeBase=cloudBaseState;
     const hasConflicts=!!(mergeBase&&globalThis.JJSaveConflicts&&!globalThis.JJSaveConflicts.check(mergeBase,localShared,remoteShared));
         const merged=cloudBaseState
-          ? mergeCloudValues(cloudBaseState,localShared,remoteShared)
+          ? mergeCloudValues(cloudBaseState,localShared,remoteShared,{remoteAt:incomingAt})
           : remoteShared;
         JJSelectionPhotos.recover(merged,state);
     applySharedState(merged);
@@ -6971,6 +6984,7 @@ function queueCloudSave(){
 }
 
 async function pushCloudState(){
+  window.JJAutomaticSync?.capture(state,cloudBaseState);
   if(globalThis.JJSaveConflicts?.hasPending()){cloudSaveQueued=true;clearTimeout(cloudSaveTimer);setCloudStatus('Review changes to finish saving','offline');return;}
   if(typeof navigator!=='undefined' && !navigator.onLine){cloudSaveQueued=true;setCloudStatus('Saved on this device · waiting for connection','offline');return;}
   if(cloudApplying || !cloudClient || !cloudLoadedForUser) return;
@@ -6982,7 +6996,7 @@ async function pushCloudState(){
   cloudSaveQueued=false;
 
   try{
-    const {data:{user}}=await cloudSaveStep(cloudClient.auth.getUser(),'Cloud sign-in check');
+    const user=await cloudSaveUser();
     if(!user){
       cloudSaveQueued=true;cloudRetryCount=4;setCloudStatus('Sign in to finish saving','offline');
       return;
@@ -7001,7 +7015,7 @@ async function pushCloudState(){
     if(versionResult.error)throw versionResult.error;
     if(!versionResult.data)throw Error('Live data is missing. Saving is blocked.');
     let latest;
-    if(cloudBaseState && Date.parse(versionResult.data.updated_at)===cloudLastRemoteAt){
+    if(cloudBaseState && versionResult.data.updated_at===cloudLastRemoteVersion){
       latest={state:cloudBaseState,updated_at:versionResult.data.updated_at};
     }else{
       const result=await cloudStateRequest(cloudClient.from('app_state')
@@ -7020,14 +7034,14 @@ async function pushCloudState(){
       }
       if(latestAt>cloudLastRemoteAt || !cloudValuesEqual(latestShared,cloudBaseState)){
         const photoSource=sharedState;
-        sharedState=mergeCloudValues(cloudBaseState,sharedState,latestShared);
+        sharedState=mergeCloudValues(cloudBaseState,sharedState,latestShared,{remoteAt:latestAt});
         JJSelectionPhotos.recover(sharedState,photoSource);
         JJSelectionPhotos.recover(sharedState,latestShared);
         applySharedState(sharedState);
         state.currentUser=USERS.some(u=>u.name===localUserName)?localUserName:'Jony';
         cloudBaseState=latestShared;
         persistStateLocally();
-        renderAll();
+        if(window.JJAutomaticSync)JJAutomaticSync.repaint(()=>renderAll());else renderAll();
       }
       sharedState=protectPOApprovalFields(sharedState,latestShared,localUserName);
       applySharedState(sharedState);
@@ -7070,7 +7084,7 @@ async function pushCloudState(){
     }
     cloudAccountChanged=false;
     cloudBaseState=cloneCloudValue(sentState);
-    cloudLastRemoteAt=Date.parse(saved.updated_at)||Date.parse(now);
+    cloudLastRemoteAt=Date.parse(saved.updated_at)||Date.parse(now);cloudLastRemoteVersion=saved.updated_at||now;
     cloudRetryCount=0;
     cloudSaveQueued=!cloudValuesEqual(sharedCloudState(state),sentState);
     persistStateLocally();
@@ -7083,16 +7097,11 @@ async function pushCloudState(){
     }
     if(err.code==='JJ_ACCOUNT_CHANGED'){cloudAccountChanged=true;cloudRetryCount=4;cloudSaveQueued=true;clearTimeout(cloudSaveTimer);setCloudStatus('Sign-in changed · edits kept on this device','offline');toast(err.message);return;}
     cloudRetryCount+=1;
-    if(cloudRetryCount<=3){
-      cloudSaveQueued=true;
-      clearTimeout(cloudSaveTimer);
-      setCloudStatus('Syncing changes…','saving');
-      cloudSaveTimer=setTimeout(pushCloudState,Math.min(6000,1000*cloudRetryCount));
-    }else{
-      cloudSaveQueued=true;
-      setCloudStatus('Not synced — retry Save','offline');
-      toast('Cloud save failed: '+(err.message||'Please retry Save. Your changes are kept on this device.'));
-    }
+    cloudSaveQueued=true;
+    clearTimeout(cloudSaveTimer);
+    setCloudStatus('Changes kept on this device · retrying automatically','offline');
+    cloudSaveTimer=setTimeout(pushCloudState,Math.min(30000,750*2**Math.min(cloudRetryCount-1,6)));
+
   }finally{
     cloudSaveInFlight=false;
     if(cloudSaveQueued && cloudRetryCount===0) queueCloudSave();
@@ -7105,6 +7114,7 @@ function retryCloudSave(){
 }
 
 function saveState(show=true){
+  window.JJAutomaticSync?.capture(state,cloudBaseState);
   const fullLocalSave=persistStateLocally();
   queueCloudSave();
   if(show) toast(cloudClient?'Saving to cloud…':(fullLocalSave?'Saved on this device':'Saving complete device backup…'));
@@ -11063,7 +11073,7 @@ document.addEventListener('click',function(e){
 });
 </script>
 <script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261116b"></script>
-<script src="save-conflicts.js?v=20261115-combined"></script><script src="selection-group-rules.js?v=20261115-combined"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
+<script src="save-conflicts.js?v=20261208-automatic-sync"></script><script src="selection-group-rules.js?v=20261208-automatic-sync"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
 <script src="selection-editor-guard.js?v=20261126-editor-safety"></script><script src="selection-photo-recovery.js?v=20261201-selection-clarity"></script><script src="homeowner-photo-viewer.js?v=20261201-contractor-photo"></script></html>
 
 <script>
@@ -11077,7 +11087,7 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261208-print-job-name"></script>
+<script src="work-pay.js?v=20261208-automatic-sync"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
@@ -11091,5 +11101,5 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 <script src="staff-favorites.js?v=20261126-favorite-reliability"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
-<script src="save-before-refresh.js?v=20261115-reliability"></script>
-<script src="operations-backup.js?v=20261115"></script>
+<script src="save-before-refresh.js?v=20261208-automatic-sync"></script>
+<script src="operations-backup.js?v=20261208-automatic-sync"></script>
