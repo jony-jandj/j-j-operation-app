@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261208-touchup-first';
+const CACHE_NAME = 'jj-live-20261208-existing-touchup';
 const APP_SHELL = [
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',
