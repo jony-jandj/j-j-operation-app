@@ -7747,6 +7747,7 @@ function poPrintHTML(p,po,index,addPageBreak=false){
     <section class="print-section ${addPageBreak?'print-page-break':''}">
       <div class="print-section-title">
         <div>
+          <small>${printSafe(p.name)}</small>
           <h2>${printSafe(getPOBaseTitle(po)||po.line)}</h2>
           <p>${getPOParentGroup(po)?`${printSafe(getPOParentGroup(po))} · `:''}Builder Cost ${money(po.builderCost)}</p>
         </div>
@@ -11050,7 +11051,7 @@ if ('serviceWorker' in navigator) {
 <script src="./qrcode.min.js"></script>
 <script src="mobile-print.js?v=20261204-mobile-ready"></script>
 <script src="selection-print.js?v=20261204-print-without-favorites"></script>
-<script src="po-work-preview.js"></script>
+<script src="po-work-preview.js?v=20261208-job-name"></script>
 
 <script>
 document.addEventListener('click',function(e){
@@ -11076,7 +11077,7 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261208-existing-touchup"></script>
+<script src="work-pay.js?v=20261208-print-job-name"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
