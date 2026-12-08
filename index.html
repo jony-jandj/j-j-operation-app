@@ -6822,7 +6822,7 @@ function cloudStateRequest(query,label,timeoutMs=20000){
 }
 function cloudEditorActive(){
  return !!document.querySelector('dialog[open],.selection-modal-backdrop.open,[data-form="stage-edit"][data-saved="false"]')
-  || ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
+  || !!window.JJTestWorkPay?.hasPendingEdits?.() || ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
 }
 async function pollCloudState(){
   if(!cloudClient || cloudPollInFlight || cloudApplying || cloudSaveInFlight || cloudSaveQueued || document.hidden || cloudEditorActive()) return;
@@ -9767,23 +9767,13 @@ function deleteEstimate(i){
   selectedProject().estimate.splice(i,1); saveState(false); renderAll(); renderProject();
 }
 function generatePOs(){
-  const p=selectedProject();
-  const labor=laborLines(p);
-  if(!labor.length){alert('Add labor line items first.');return;}
-  const reservePOs=p.pos.filter(po=>po.fundingSource==='job-reserve');
-  p.pos=labor.map((r,i)=>{
-    const existing=p.pos.find(x=>x.fundingSource!=='job-reserve'&&x.line===(r.title ?? r.line));
-    return existing || {
-      id:`${p.jobNo}-L${String(i+1).padStart(2,'0')}`,
-      line:r.title ?? r.line,builderCost:Number(r.builderCost),status:'Draft',
-      preApprovedBy:'',approvedBy:'',
-      splits:[{name:'',pct:100}]
-    };
-  });
-  p.pos.push(...reservePOs);
-  p.precon[1]=Math.max(p.precon[1],95);
-  saveState(false); renderAll(); projectTab='laborpos'; renderProject(); toast('Labor P.O.s generated');
+  const p=selectedProject();if(!p)return;
+  const eligible=eligibleEstimatePOIndexes(p);
+  if(!eligible.length){toast('All eligible labor lines already have P.O.s, or there are no labor lines to create.');return;}
+  selectedEstimatePORows.clear();eligible.forEach(i=>selectedEstimatePORows.add(i));
+  return createPOsFromSelectedEstimateRows();
 }
+
 function refreshSplitCalculations(pi){
   const po=selectedProject().pos[pi];
   if(!po) return;
@@ -11086,7 +11076,7 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261205-payout-loading"></script>
+<script src="work-pay.js?v=20261208-po-save-review"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
