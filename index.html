@@ -8544,7 +8544,7 @@ function renderPayByLine(){
       <div>
         <div class="eyebrow">Project P.Os</div>
         <h2>P.O. Splits</h2>
-        <p>Manage estimate P.O.s or create extra work paid from this job’s reserve.</p>
+        <p>Manage estimate P.O.s or create extra work using touch-up funds first, then job reserve.</p>
       </div>
       <div class="page-title-actions">
         <button class="btn btn-gold" onclick="openReservePO()">+ Create P.O.</button>
@@ -9300,8 +9300,8 @@ function renderProjectPanel(){
         <div class="card info-card">
           <h4>Labor Snapshot</h4>
           <div class="info-line"><span>Labor Builder Cost</span><b>${money(laborBuilderCost(p))}</b></div>
-          <div class="info-line"><span>Base Crew Payout</span><b>${money(poBase(p))}</b></div>
-          <div class="info-line"><span>Touch-up Bonus</span><b>${money(poBonus(p))}</b></div>
+          <div class="info-line"><span>P.O. payouts</span><b>${money(poBase(p))}</b></div>
+          <div class="info-line"><span>Touch-up remaining</span><b>${money(poBonus(p))}</b></div>
           <div class="info-line"><span>Reserve</span><b>${money(poReserve(p))}</b></div>
         </div>
       </div>
@@ -9369,8 +9369,8 @@ ${estimateTableHTML(p,'project')}`:`<div class="empty">No estimate loaded yet.<b
     c.innerHTML=`
       <div class="stats">
         <div class="card stat"><div class="label">Labor Builder Cost</div><div class="value">${money(laborBuilderCost(p))}</div></div>
-        <div class="card stat"><div class="label">Base Crew Payout</div><div class="value">${money(poBase(p))}</div></div>
-        <div class="card stat"><div class="label">Touch-up Bonus</div><div class="value">${money(poBonus(p))}</div></div>
+        <div class="card stat"><div class="label">P.O. payouts</div><div class="value">${money(poBase(p))}</div></div>
+        <div class="card stat"><div class="label">Touch-up remaining</div><div class="value">${money(poBonus(p))}</div></div>
         <div class="card stat"><div class="label">Reserve</div><div class="value">${money(poReserve(p))}</div></div>
       </div>
       <div class="section card info-card">
@@ -11076,7 +11076,7 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261208-po-save-review"></script>
+<script src="work-pay.js?v=20261208-touchup-first"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
