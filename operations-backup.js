@@ -44,7 +44,8 @@
  window.JJOperationsBackup={export(){if(!flight)flight=collect().catch(e=>{alert('Could not export: '+e.message);return null;}).finally(()=>{flight=null});return flight;},async exportDeviceHistory(){
   try{
    const keys=await JJLocalBackup.list(),daily=keys.filter(k=>String(k).startsWith('day:')).sort().reverse();
-   if(!daily.length){toast('Daily device history will appear after your first successful save.');return;}
+   const syncCopies=await window.JJAutomaticSync?.recoveryCopies?.()||[];
+   if(!daily.length&&!syncCopies.length){toast('Recovery copies will appear after your first saved changes.');return;}
    const dialog=document.createElement('dialog');dialog.setAttribute('aria-label','Device recovery copies');
    dialog.style.cssText='max-width:480px;width:calc(100% - 32px);max-height:80vh;overflow:auto;padding:24px;border:1px solid #b59a62;border-radius:14px;background:#f8fafc;color:#14234a';
    const heading=document.createElement('h2');heading.textContent='Device recovery copies';dialog.append(heading);
@@ -53,6 +54,7 @@
     const button=document.createElement('button');button.type='button';button.className='btn btn-light';button.style.cssText='display:block;width:100%;margin:8px 0';button.textContent=id==='previous'?'Download previous save':'Download '+id.slice(4);
     button.onclick=async()=>{button.disabled=true;try{const record=await JJLocalBackup.snapshot(id);if(!record)throw Error('This recovery copy is unavailable');download({app:'J&J device recovery',version:1,exportedAt:new Date().toISOString(),data:record.state},'JJ_Device_Recovery_'+id.replace(':','_')+'.json');}catch(e){alert(e.message)}finally{button.disabled=false}};dialog.append(button);
    }
+   for(const record of syncCopies){const b=document.createElement('button');b.type='button';b.className='btn btn-light';b.style.cssText='display:block;width:100%;margin:8px 0';b.textContent='Download automatic sync recovery · '+new Date(record.at).toLocaleString();b.onclick=()=>download(record,'JJ_Automatic_Sync_Recovery_'+record.id+'.json');dialog.append(b);}
    const close=document.createElement('button');close.type='button';close.className='btn btn-gold';close.textContent='Close';close.onclick=()=>dialog.close();dialog.append(close);dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
   }catch(e){alert('Recovery copies could not open: '+e.message);}
  }};
