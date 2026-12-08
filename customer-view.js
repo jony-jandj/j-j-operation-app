@@ -6,11 +6,13 @@ window.JJCustomerView={mount(host,adapter){
  let customerTheme=localStorage.getItem('jj-customer-theme')||(document.documentElement.dataset.previewTheme==='night'?'night':'day');
  function applyTheme(){host.dataset.customerTheme=customerTheme;localStorage.setItem('jj-customer-theme',customerTheme);}
  applyTheme();
-  let mode=localStorage.getItem('jj-ho-group-mode')==='all'?'all':'groups';
+  const homeownerPage=/homeowner\.html$/i.test(location.pathname);
+  let mode=homeownerPage?'all':localStorage.getItem('jj-ho-group-mode')==='all'?'all':'groups';
   let viewMode=localStorage.getItem('jj-ho-view-mode')==='list'?'list':'card';
   let activeCategory='All selections';
   let selectedOnly=false;
-  let guided=new URLSearchParams(location.hash.slice(1)).get('view')==='missing';
+  // Homeowner visits always start expanded; the guided view remains available during the visit.
+  let guided=!homeownerPage&&new URLSearchParams(location.hash.slice(1)).get('view')==='missing';
   let guidedKey=null;
   const groupKey=i=>String(i.optionGroupId||i.id);
   const rule=k=>adapter.getRules?.()?.[k]||{};
@@ -226,4 +228,5 @@ if(/homeowner\.html$/i.test(location.pathname)){
  window.render=view.update;window.JJChoicePaint=view.updateChoices;
 }
 })();
+
 
