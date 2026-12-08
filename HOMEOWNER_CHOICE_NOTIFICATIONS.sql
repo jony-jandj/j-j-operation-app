@@ -15,7 +15,7 @@ begin
   'all_items jsonb;',
   'all_items=public.jj_portal_items(job)->''items'';',
   'insert into public.jj_homeowner_events(job_id,item_id,payload)',
-  'update public.jj_selection_rules_store set completed=false'
+  'update public.jj_selection_rules_store set completed=false where job_id=job and group_id=g;'
  ] loop
   if (length(definition)-length(replace(definition,anchor,'')))/length(anchor)<>1 then
    raise exception 'Unexpected choice save version: %',anchor;
@@ -37,8 +37,8 @@ begin
   'prior',jsonb_build_object('status',item->>'status','optionGroupId',item->>'optionGroupId','optionGroupTitle',item->>'optionGroupTitle')
  )::text,true);
  insert into public.jj_homeowner_events(job_id,item_id,payload)$replacement$);
- definition=replace(definition,'update public.jj_selection_rules_store set completed=false',
-  'perform set_config(''jj.homeowner_notice_context'','''',true); update public.jj_selection_rules_store set completed=false');
+ definition=replace(definition,'update public.jj_selection_rules_store set completed=false where job_id=job and group_id=g;',
+  'perform set_config(''jj.homeowner_notice_context'','''',true); update public.jj_selection_rules_store set completed=false where job_id=job and group_id=g;');
  execute definition;
 end $patch$;
 commit;
