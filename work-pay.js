@@ -114,11 +114,15 @@ function shopProfitFunding(project){
 }
 
 // Extra work is a standalone P.O.; it never creates or relinks an estimate row.
+let reserveOpening=false;
 window.openReservePO=async function(poId){
+ const opened=document.querySelector('.jj-reserve-po[open]');if(reserveOpening||opened){opened?.querySelector('input:not([disabled])')?.focus();return;}reserveOpening=true;
  try{
+  if(!await flushEdits())return;
   if(busy)throw Error('Please wait for the current save to finish.');
   const project=selectedProject();if(!project)throw Error('Choose a job first.');
   await load();
+  if(String(selectedProject()?.id)!==String(project.id))throw Error('The selected job changed. Open Create P.O. on the intended job.');
   const existing=poId?(project.pos||[]).find(po=>String(po.id)===String(poId)):null;
   if(poId&&!existing)throw Error('This P.O. no longer exists.');
   const x=existing?{p:project,po:existing,key:key(project,existing)}:null;
@@ -128,14 +132,15 @@ window.openReservePO=async function(poId){
   const before=x?payoutBudget(x):0,available=jobReserve(project)+before,profitFunded=shopProfitFunding(project);
   const box=document.createElement('dialog');box.className='jj-bulk-payout jj-reserve-po';
   box.innerHTML=`<form><h2>${x?'Edit':'Create'} P.O.</h2><p><b>${E(project.name)}</b> · ${E(project.jobNo||'')}</p><p>${profitFunded?'Shop expense · Funded by business profit':'Extra work · Paid from this job’s reserve'}</p><div class="jj-bulk-fields"><label>Cost code<select name="costCode" required>${btCostCodeOptions(existing)}</select><small data-cost-category>${existing?.parentGroup?E(existing.parentGroup)+(existing.costCode?'':' · Choose the matching cost code'):'Choose from your Buildertrend cost codes.'}</small></label><label>${profitFunded?'Payout from business profit ($)':'Payout from reserve ($)'}<input name="amount" type="number" min="0.01" step="0.01" required inputmode="decimal" value="${x?(before/100).toFixed(2):''}"></label></div><label>P.O. title<input name="title" required maxlength="200" value="${E(existing?getPOBaseTitle(existing):'')}"></label><label>Description<textarea name="description" required rows="3" maxlength="10000">${E(existing?.description||'')}</textarea></label>${x?'':`<div class="jj-bulk-fields"><label>Assign to<select name="team"><option value="house">In-house</option><option value="sub">Sub / supplier</option></select></label><label data-house>Employee<select name="employee"><option value="">Unassigned — choose before approval</option>${names.map(n=>`<option>${E(n)}</option>`).join('')}</select></label><label data-sub hidden>Sub / supplier<select name="company"><option value="">Unassigned — choose before approval</option>${Object.entries(doc.companies||{}).map(([id,c])=>`<option value="${E(id)}">${E(c.name)}</option>`).join('')}</select></label></div>`}<div class="jj-reserve-preview" aria-live="polite"><p>${profitFunded?'Shop reserve balance':'Job reserve available'}: <b>${M(available)}</b></p><p>After this P.O.: <b data-remaining>${M(available-before)}</b></p></div>${profitFunded?'<p class="jj-shop-profit-note"><b>Business-profit funded:</b> A negative reserve is allowed for 888 SHOP (JJ-1061) only.</p>':''}<small>Uses the current projected job reserve, after existing P.O.s and touch-up allowances. Draft P.O.s reserve their payout immediately. Approval and payment do not deduct it a second time.</small><p class="jj-bulk-error" role="alert"></p><footer><button type="button" data-cancel>Cancel</button><button type="submit" data-submit>${x?'Save changes':'Create draft P.O.'}</button></footer></form>`;
-  document.body.append(box);box.addEventListener('close',()=>box.remove(),{once:true});const form=box.querySelector('form'),submit=box.querySelector('[data-submit]');let saving=false;
+  document.body.append(box);box.addEventListener('close',()=>box.remove(),{once:true});const form=box.querySelector('form'),submit=box.querySelector('[data-submit]'),draftId=(project.jobNo||'PO')+'-R-'+crypto.randomUUID();let saving=false,createdId=null;
   const preview=()=>{const amount=cents(form.elements.amount.value);box.querySelector('[data-remaining]').textContent=M(available-amount);box.querySelector('[role=alert]').textContent=!profitFunded&&amount>available?'This payout exceeds the available job reserve.':'';};
   form.elements.costCode.onchange=()=>{const selected=btSelectedCostCode(form.elements.costCode.value);box.querySelector('[data-cost-category]').textContent=selected?selected[0]:'Choose from your Buildertrend cost codes.';};
   form.elements.amount.oninput=preview;form.elements.amount.addEventListener('wheel',e=>e.preventDefault(),{passive:false});
   if(!x)form.elements.team.onchange=()=>{box.querySelector('[data-house]').hidden=form.elements.team.value==='sub';box.querySelector('[data-sub]').hidden=form.elements.team.value!=='sub';};
   box.querySelector('[data-cancel]').onclick=()=>{if(!saving)box.close()};box.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
   form.onsubmit=async event=>{
-   event.preventDefault();if(saving)return;saving=true;submit.disabled=true;
+   event.preventDefault();if(saving||!form.reportValidity())return;saving=true;submit.disabled=true;submit.textContent='Saving draft…';
+   const frozen=[...form.querySelectorAll('input,select,textarea')].filter(el=>!el.disabled);frozen.forEach(el=>el.disabled=true);
    try{
     if(busy)throw Error('Another save is in progress. Please try again.');await load();
     const current=state.projects.find(p=>String(p.id)===String(project.id));if(!current)throw Error('This job no longer exists.');
@@ -151,12 +156,12 @@ window.openReservePO=async function(poId){
     else{
      const sub=form.elements.team.value==='sub',company=form.elements.company.value,employee=form.elements.employee.value;
      if(sub&&company&&!doc.companies[company])throw Error('Choose a current sub / supplier.');
-     current.pos||=[];const po={id:(current.jobNo||'PO')+'-R-'+crypto.randomUUID(),line:title,title,description,parentGroup:category,costCode,costCodeSource:'Buildertrend',sourceEstimateKey:'reserve:'+crypto.randomUUID(),fundingSource:'job-reserve',reserveBudgetCents:amount,builderCost:0,status:'Draft',preApprovedBy:'',approvedBy:'',subs:sub,subId:sub?company:'',subPct:100,splits:[{name:sub?'':employee,pct:100}],createdAt:new Date().toISOString(),createdBy:state.currentUser};current.pos.push(po);openPOIds.add(po.id);
+     current.pos||=[];if(current.pos.some(po=>po.id===draftId)){createdId=draftId;}else{const po={id:draftId,line:title,title,description,parentGroup:category,costCode,costCodeSource:'Buildertrend',sourceEstimateKey:'reserve:'+crypto.randomUUID(),fundingSource:'job-reserve',reserveBudgetCents:amount,builderCost:0,status:'Draft',preApprovedBy:'',approvedBy:'',subs:sub,subId:sub?company:'',subPct:100,splits:[{name:sub?'':employee,pct:100}],createdAt:new Date().toISOString(),createdBy:state.currentUser};current.pos.push(po);createdId=po.id;}openPOIds.add(createdId);
     }
-    saveState(false);box.close();renderAll();toast(x?'Reserve P.O. updated — saving to cloud…':'Reserve P.O. created — saving to cloud…');
-   }catch(error){box.querySelector('[role=alert]').textContent=error.message;}finally{saving=false;if(box.isConnected)submit.disabled=false;}
+    saveState(false);box.close();poHubView='splits';renderAll();if(String(selectedProject()?.id)===String(current.id)){renderPayByLine();go('paybyline');const targetKey=key(current,{id:createdId||existing?.id});const card=[...document.querySelectorAll('.jj-work-controls[data-key]')].find(el=>el.dataset.key===targetKey)?.closest('.po');card?.scrollIntoView({block:'nearest',behavior:'smooth'});}toast(x?'Reserve P.O. updated — saving to cloud…':'Reserve P.O. created — saving to cloud…');
+   }catch(error){box.querySelector('[role=alert]').textContent=error.message;}finally{saving=false;if(box.isConnected){frozen.forEach(el=>el.disabled=false);submit.disabled=false;submit.textContent=x?'Save changes':'Create draft P.O.';}}
   };box.showModal();
- }catch(error){err(error)}
+ }catch(error){err(error)}finally{reserveOpening=false;}
 };
 const reserveStyle=document.createElement('style');reserveStyle.textContent='.jj-reserve-po form>label{margin-top:14px}.jj-reserve-po textarea{width:100%;box-sizing:border-box;border:1px solid #8293a5;border-radius:8px;padding:10px;font:inherit;color:inherit;background:inherit;resize:vertical}.jj-reserve-preview{border:1px solid #b59a62;border-radius:10px;padding:6px 14px;margin:16px 0}.jj-reserve-po small{display:block;line-height:1.5}.jj-reserve-po h2{margin:0}';document.head.append(reserveStyle);
 
@@ -388,6 +393,38 @@ function crewNameStatus(key,text,retry=false){
  el.textContent=text;if(retry){const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='Retry save';b.onclick=()=>flushCrewNames();el.append(' ',b);}
  }
 }
+function invalidPOControl(input,message){
+ input.dataset.poInvalid='true';input.setCustomValidity(message);input.reportValidity();ledgerSaveNotice(message+' Correct this field before approving.',true);return false;
+}
+function validatePOControls(){
+ const invalid=document.querySelector('.jj-work-controls input:invalid,.jj-work-controls select:invalid');
+ if(invalid){invalid.reportValidity();ledgerSaveNotice('Correct the highlighted P.O. field before continuing.',true);return false;}return true;
+}
+function queuePOConfigEdit(key,patch){
+ const old=crewNameDrafts.get(key)||{names:{},version:0};old.fields={...(old.fields||{}),...(patch.fields||{})};old.crew||={};
+ for(const [index,fields]of Object.entries(patch.crew||{}))old.crew[index]={...(old.crew[index]||{}),...fields};
+ old.version++;crewNameDrafts.set(key,old);crewNameStatus(key,'P.O. changes waiting to save…');clearTimeout(crewNameTimer);crewNameTimer=setTimeout(()=>flushCrewNames(),350);
+}
+function applyPODraft(config,draft,strict=true){
+ Object.assign(config,draft.fields||{});
+ for(const [index,fields]of Object.entries(draft.crew||{})){if(!config.splits[+index]){if(strict)throw Error('Crew rows changed. Review the current split.');continue;}Object.assign(config.splits[+index],fields);}
+ for(const [index,name]of Object.entries(draft.names||{})){if(!config.splits[+index]){if(strict)throw Error('Crew rows changed. Review the current split.');continue;}config.splits[+index].name=name;}
+ return config;
+}
+function refreshPODraftSummary(k){
+ const x=entry(k);if(!x||x.stage||String(selectedProject()?.id)!==String(x.p.id))return;
+ for(const controls of document.querySelectorAll('.jj-work-controls[data-key]')){if(controls.dataset.key!==k)continue;const card=controls.closest('.po');if(!card)continue;
+  const config=cfg(x),budget=payoutBudget(x),pct=Number(config.sub?config.subPct:config.housePct??60);
+  const setValue=(input,value)=>{if(input&&input!==document.activeElement&&!input.dataset.poInvalid)input.value=value;};
+  setValue(controls.querySelector('[data-config="lineAmount"]'),(budget/100).toFixed(2));setValue(controls.querySelector('[data-config="linePct"]'),pct.toFixed(2));
+  for(const input of controls.querySelectorAll('[data-crew]')){const crew=config.splits[Number(input.dataset.crew)];if(!crew)continue;
+   if(input.dataset.field==='amount'){input.max=budget/100;setValue(input,(Math.round(budget*Number(crew.pct)/100)/100).toFixed(2));}
+   if(input.dataset.field==='pct')setValue(input,Number(crew.pct).toFixed(2));
+  }
+  const t=document.createElement('template');t.innerHTML=renderPO(x.po,x.p.pos.indexOf(x.po));const fresh=t.content.firstElementChild;
+  for(const selector of [':scope > .po-head','.alloc-grid','.po-body > .section-head']){const old=card.querySelector(selector),next=fresh?.querySelector(selector);if(old&&next)old.replaceWith(next);}
+ }
+}
 function queueCrewName(key,index,value){
  const old=crewNameDrafts.get(key)||{names:{},version:0};old.names[index]=value;old.version++;crewNameDrafts.set(key,old);
  crewNameStatus(key,'Employee changes waiting to save…');clearTimeout(crewNameTimer);crewNameTimer=setTimeout(()=>flushCrewNames(),350);
@@ -397,17 +434,18 @@ async function flushCrewNames(){
  crewNameFlush=(async()=>{
   while(crewNameDrafts.size){
    while(busy)await new Promise(resolve=>setTimeout(resolve,60));
-   const [key,draft]=crewNameDrafts.entries().next().value,version=draft.version,names={...draft.names};
-   crewNameStatus(key,'Saving employees…');
+   const [key,draft]=crewNameDrafts.entries().next().value,version=draft.version,pending=clone(draft);
+   crewNameStatus(key,'Saving P.O. changes…');
    const saved=await change(d=>{
     const x=entry(key);if(!x||x.po.status==='Approved'||d.work[key])throw Error('Undo approval before changing employees.');
     const config=clone(d.configs[key]||{sub:!!x.po.subs,subPct:x.po.subPct??75,housePct:60,company:x.po.subId||'',splits:clone(x.po.splits||[])});
-    for(const [index,name]of Object.entries(names)){if(!config.splits[+index])throw Error('Crew rows changed. Review the current split.');config.splits[+index].name=name;}
+    applyPODraft(config,pending);
+    if(config.sub&&config.company&&!d.companies[config.company])throw Error('Choose a current supplier / sub.');
     d.configs[key]=config;
    },false,true);
-   if(!saved){crewNameStatus(key,'Employees not saved. Your choices are still here.',true);return false;}
+   if(!saved){crewNameStatus(key,'P.O. changes not saved. Your entries are still here.',true);return false;}
    const latest=crewNameDrafts.get(key);
-   if(latest?.version===version){crewNameDrafts.delete(key);crewNameStatus(key,'Saved at '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}));}
+   if(latest?.version===version){crewNameDrafts.delete(key);refreshPODraftSummary(key);crewNameStatus(key,'Saved at '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}));}
   }return true;
  })().finally(()=>{crewNameFlush=null});return crewNameFlush;
 }
@@ -431,7 +469,7 @@ document.addEventListener('change',e=>{
  queueCrewName(x.key,Number(t.dataset.crew),t.value);
 },true);
 window.addEventListener('beforeunload',e=>{if(crewNameDrafts.size){e.preventDefault();e.returnValue='';}});
-function cfg(x){if(x.stage)return {sub:x.stage.kind==='Sub',subPct:reservePO(x.po)?100:x.po.builderCost?100*(x.stage.budgetCents/100)/x.po.builderCost:0,company:x.stage.company||'',splits:clone(x.stage.crew||[])};let c=doc?.configs?.[x.key]||{sub:!!x.po.subs,subPct:x.po.subPct??(x.po.material?60:75),company:x.po.subId||'',splits:clone(x.po.splits||[])};const draft=crewNameDrafts.get(x.key);if(draft){c=clone(c);for(const [index,name]of Object.entries(draft.names))if(c.splits[+index])c.splits[+index].name=name;}return x.po.material?{...c,sub:true}:c;}
+function cfg(x){if(x.stage)return {sub:x.stage.kind==='Sub',subPct:reservePO(x.po)?100:x.po.builderCost?100*(x.stage.budgetCents/100)/x.po.builderCost:0,company:x.stage.company||'',splits:clone(x.stage.crew||[])};let c=doc?.configs?.[x.key]||{sub:!!x.po.subs,subPct:x.po.subPct??(x.po.material?60:75),company:x.po.subId||'',splits:clone(x.po.splits||[])};const draft=crewNameDrafts.get(x.key);if(draft){c=applyPODraft(clone(c),draft,false);}return x.po.material?{...c,sub:true}:c;}
 function description(x){if(typeof x.po.description==='string')return x.po.description;const rows=(x.p.estimate||[]).filter(r=>x.po.sourceEstimateKey?estimateRowSourceKey(r)===x.po.sourceEstimateKey:(String(r.title||r.line||'')===getPOBaseTitle(x.po)&&String(r.parentGroup||'').toLowerCase()===String(x.po.parentGroup||'').toLowerCase()&&estimatePOEligible(r)));return rows.length===1?rows[0].description||'':'';}
 function reservePO(po){return po?.fundingSource==='job-reserve';}
 function payoutBudget(x){if(x.stage)return x.stage.budgetCents;const c=cfg(x);return reservePO(x.po)?Number(c.reserveBudgetCents??x.po.reserveBudgetCents):Math.round(cents(x.po.builderCost)*Number(c.sub?c.subPct:c.housePct??60)/100);}
@@ -720,7 +758,7 @@ window.renderGroupedPOs=function(p){return parentGroupBuckets(p.pos.map((po,inde
 function allPOsExpanded(p){return !!p.pos.length&&p.pos.every(po=>hasStagePlan(p,po)?!collapsedSplitPOs.has(key(p,po)):openPOIds.has(po.id));}
 function allParentGroupsExpanded(p){const groups=parentGroupBuckets(p.pos.map(po=>({p,po})),x=>x);return !!groups.length&&groups.every(g=>!collapsedParentGroups.has('pos:'+g.key));}
 function refreshPOToggleLabels(){const p=selectedProject();if(!p)return;document.querySelectorAll('[data-po-toggle]').forEach(b=>{b.textContent=allPOsExpanded(p)?'Collapse P.O.s':'Expand P.O.s';b.disabled=!p.pos.length;});document.querySelectorAll('[data-parent-toggle]').forEach(b=>{b.textContent=allParentGroupsExpanded(p)?'Collapse Parent Groups':'Expand Parent Groups';b.disabled=!p.pos.length;});}
-window.toggleAllPOCards=function(){const p=selectedProject(),collapse=allPOsExpanded(p);for(const f of document.querySelectorAll('[data-form="stage-edit"]'))rememberStageForm(f);for(const po of p.pos){if(hasStagePlan(p,po)){collapse?collapsedSplitPOs.add(key(p,po)):collapsedSplitPOs.delete(key(p,po));}else{collapse?openPOIds.delete(po.id):openPOIds.add(po.id);}}poHubView='splits';renderPayByLine();};
+window.toggleAllPOCards=async function(){if(!await flushEdits())return;const p=selectedProject(),collapse=allPOsExpanded(p);for(const f of document.querySelectorAll('[data-form="stage-edit"]'))rememberStageForm(f);for(const po of p.pos){if(hasStagePlan(p,po)){collapse?collapsedSplitPOs.add(key(p,po)):collapsedSplitPOs.delete(key(p,po));}else{collapse?openPOIds.delete(po.id):openPOIds.add(po.id);}}poHubView='splits';renderPayByLine();};
 window.toggleAllPOParentGroups=function(){const p=selectedProject(),collapse=allParentGroupsExpanded(p);for(const g of parentGroupBuckets(p.pos.map(po=>({p,po})),x=>x)){collapse?collapsedParentGroups.add('pos:'+g.key):collapsedParentGroups.delete('pos:'+g.key);}document.querySelectorAll('#paybyline details[data-parent-group]').forEach(d=>{d.open=!collapsedParentGroups.has(d.dataset.parentGroup);});refreshPOToggleLabels();};
 function closeoutGroupTotal(items,entryFor){const seen=new Set();let total=0;for(const item of items){const x=entryFor(item);if(!x||seen.has(x.key))continue;seen.add(x.key);total+=(effectiveWork(x.key)?.allocations||alloc(x)).reduce((sum,a)=>sum+a.amount,0);}return total;}
 function groupedCloseout(items,entryFor,renderItems,scope){const groups=parentGroupBuckets(items,entryFor),multipleJobs=new Set(items.map(item=>String(entryFor(item)?.p?.id))).size>1;return groups.map(g=>parentGroupSection(g,scope,renderItems(g.items),new Set(g.items.map(item=>entryFor(item)?.key)).size,multipleJobs,closeoutGroupTotal(g.items,entryFor),[...new Set(g.items.map(item=>entryFor(item)?.key).filter(Boolean))])).join('');}
@@ -921,7 +959,29 @@ bulkApprove=async function(){if(!await flushEdits())return;await waitForLedger()
 printSinglePO=function(i){const p=selectedProject(),po=p.pos[i];if(!po)return;if(!doc)return alert('Connect Job Closeout before printing payout details.');const k=key(p,po);printContent('J&J Home Renovations',printEntriesHTML(entries().filter(x=>x.key===k||x.parentKey===k)));};
 printAllPOs=function(){if(!doc)return alert('Connect Job Closeout before printing payout details.');const p=selectedProject();printContent('J&J · '+p.name+' · P.O.s',printEntriesHTML(entries().filter(x=>String(x.p.id)===String(p.id))));};
 document.addEventListener('input',event=>{const t=event.target,container=t.closest('.jj-work-controls');if(!container||t.type!=='number'||t.value==='')return;const x=entry(container.dataset.key);if(!x||x.stage||x.po.status==='Approved'||doc?.work[x.key])return;let peer,base,amount=false;if(t.dataset.config==='subAmount'||t.dataset.config==='subPct'){base=cents(x.po.builderCost);amount=t.dataset.config==='subAmount';peer=container.querySelector('[data-config="'+(amount?'subPct':'subAmount')+'"]');}else if(t.hasAttribute('data-crew')&&['amount','pct'].includes(t.dataset.field)){base=(reservePO(x.po)?payoutBudget(x):Math.round(cents(x.po.builderCost)*Number(cfg(x).housePct??60)/100));amount=t.dataset.field==='amount';peer=container.querySelector('[data-crew="'+t.dataset.crew+'"][data-field="'+(amount?'pct':'amount')+'"]');}if(!peer)return;const value=Number(t.value);if(!Number.isFinite(value)||value<0||value>(amount?base/100:100))return;peer.value=(amount?(base?cents(value)/base*100:0):Math.round(base*Math.round(value*100)/10000)/100).toFixed(2);});
-document.addEventListener('change',async event=>{const t=event.target;if(t.name==='stageSub'){const f=t.closest('[data-form="stage-edit"]');if(f){const x=entry(f.dataset.key);if(x){f.dataset.typeReset=reservePO(x.po)?'false':'true';const amount=reservePO(x.po)?x.stage.budgetCents:Math.round(cents(x.po.builderCost)*(t.checked?75:60)/100),total=x.plan.budgetCents-x.stage.budgetCents+amount;f.elements.stageBudget.value=(amount/100).toFixed(2);f.elements.stageBudget.max=(total-1)/100;f.elements.stagePercent.value=(amount/total*100).toFixed(2);refreshCrewTotal(f);}f.querySelector('[data-stage-sub-fields]').hidden=!t.checked;f.querySelector('[data-stage-employee-fields]').hidden=t.checked;f.elements.stageCompany.required=t.checked;rememberStageForm(f);}return;}if(t.hasAttribute('data-sub-select')){t.checked?subSelected.add(t.value):subSelected.delete(t.value);render();return;}if(t.dataset.filter){const v=t.value;switch(t.dataset.filter){case 'kind':kind=v;closeoutSub='';person='';if(['inhouse','subs','bills'].includes(mode))mode=v==='Sub'?'subs':v==='In-house'?'inhouse':'bills';break;case 'job':job=v;closeoutSub='';break;case 'closeoutSub':closeoutSub=v;break;case 'person':person=v;break;case 'period':period=v;start=period==='Monthly'?start.slice(0,7)+'-01':period==='Yearly'?start.slice(0,4)+'-01-01':period==='Bi-weekly'?currentPayPeriod(start):ds(day(start)-new Date(start+'T00:00:00Z').getUTCDay());break;case 'year':start=v+'-01-01';break;case 'historyStatus':historyStatus=v;break;case 'historyMethod':historyMethod=v;break;case 'historyFrom':historyFrom=v;break;case 'historyTo':historyTo=v;break;case 'query':query=v;}render();return;}const container=t.closest('[data-key]');if(!container||(!t.dataset.config&&!t.hasAttribute('data-crew')))return;if(crewNameDrafts.size&&!await flushCrewNames())return;const x=entry(container.dataset.key);if(!x||doc.work[x.key])return;const c=clone(cfg(x));if(t.dataset.config){if(t.dataset.config==='lineAmount'||t.dataset.config==='linePct'){const n=Number(t.value),base=cents(x.po.builderCost),pct=t.dataset.config==='lineAmount'?(base?cents(n)/base*100:0):n;if(t.value===''||!Number.isFinite(pct)||pct<0||pct>100)return err(Error('Use a payout from 0% to 100% of builder cost.'));c[c.sub?'subPct':'housePct']=pct;}else if(t.dataset.config==='subAmount'){const base=cents(x.po.builderCost),amount=cents(t.value);if(t.value===''||!Number.isFinite(amount)||amount<0||amount>base)return err(Error('Enter a payout between zero and builder cost.'));c.subPct=base?amount/base*100:0;}else if(t.dataset.config==='sub'){c.sub=t.checked;c.subPct=75;c.housePct=60;}else c[t.dataset.config]=t.dataset.config==='subPct'?Math.round(Number(t.value)*100)/100:t.value;if(!Number.isFinite(c.subPct)||c.subPct<0||c.subPct>100)return err(Error('Use a percentage from 0 to 100.'));}else{const s=c.splits[Number(t.dataset.crew)];if(t.dataset.field==='amount'){const base=(reservePO(x.po)?payoutBudget(x):Math.round(cents(x.po.builderCost)*Number(cfg(x).housePct??60)/100)),amount=cents(t.value);if(t.value===''||!Number.isFinite(amount)||amount<0||amount>base)return err(Error('Enter an amount within the in-house payout.'));s.pct=base?amount/base*100:0;}else s[t.dataset.field]=t.dataset.field==='pct'?Math.round(Number(t.value)*100)/100:t.value;if(c.splits.some(v=>!Number.isFinite(Number(v.pct))||v.pct<0||v.pct>100))return err(Error('Use percentages from 0 to 100.'));}if(x.po.status==='Approved')return err(Error('Undo approval before changing this split.'));await change(d=>{d.configs[x.key]=c;});});
+document.addEventListener('change',async event=>{const t=event.target;if(t.name==='stageSub'){const f=t.closest('[data-form="stage-edit"]');if(f){const x=entry(f.dataset.key);if(x){f.dataset.typeReset=reservePO(x.po)?'false':'true';const amount=reservePO(x.po)?x.stage.budgetCents:Math.round(cents(x.po.builderCost)*(t.checked?75:60)/100),total=x.plan.budgetCents-x.stage.budgetCents+amount;f.elements.stageBudget.value=(amount/100).toFixed(2);f.elements.stageBudget.max=(total-1)/100;f.elements.stagePercent.value=(amount/total*100).toFixed(2);refreshCrewTotal(f);}f.querySelector('[data-stage-sub-fields]').hidden=!t.checked;f.querySelector('[data-stage-employee-fields]').hidden=t.checked;f.elements.stageCompany.required=t.checked;rememberStageForm(f);}return;}if(t.hasAttribute('data-sub-select')){t.checked?subSelected.add(t.value):subSelected.delete(t.value);render();return;}if(t.dataset.filter){const v=t.value;switch(t.dataset.filter){case 'kind':kind=v;closeoutSub='';person='';if(['inhouse','subs','bills'].includes(mode))mode=v==='Sub'?'subs':v==='In-house'?'inhouse':'bills';break;case 'job':job=v;closeoutSub='';break;case 'closeoutSub':closeoutSub=v;break;case 'person':person=v;break;case 'period':period=v;start=period==='Monthly'?start.slice(0,7)+'-01':period==='Yearly'?start.slice(0,4)+'-01-01':period==='Bi-weekly'?currentPayPeriod(start):ds(day(start)-new Date(start+'T00:00:00Z').getUTCDay());break;case 'year':start=v+'-01-01';break;case 'historyStatus':historyStatus=v;break;case 'historyMethod':historyMethod=v;break;case 'historyFrom':historyFrom=v;break;case 'historyTo':historyTo=v;break;case 'query':query=v;}render();return;}const container=t.closest('.jj-work-controls[data-key]');if(!container||(!t.dataset.config&&!t.hasAttribute('data-crew')))return;
+ const x=entry(container.dataset.key);if(!x||x.stage||doc?.work[x.key])return;
+ if(x.po.status==='Approved')return err(Error('Undo approval before changing this split.'));
+ t.setCustomValidity('');delete t.dataset.poInvalid;const c=cfg(x),patch={fields:{},crew:{}},n=Number(t.value),base=cents(x.po.builderCost);
+ if(t.dataset.config){const field=t.dataset.config;
+  if(['lineAmount','linePct','subAmount','subPct'].includes(field)){
+   const amount=['lineAmount','subAmount'].includes(field),pct=amount?(base?cents(t.value)/base*100:0):n;
+   if(t.value===''||!Number.isFinite(n)||!Number.isFinite(pct)||pct<0||pct>100)return invalidPOControl(t,'Use a payout from 0% to 100% of builder cost.');
+   patch.fields[field==='subAmount'||field==='subPct'?'subPct':c.sub?'subPct':'housePct']=pct;
+  }else if(field==='sub'){
+   // Changing the team does not silently change the dollar payout.
+   const pct=Number(c.sub?c.subPct:c.housePct??60);patch.fields={sub:t.checked,[t.checked?'subPct':'housePct']:pct};
+  }else if(field==='company')patch.fields.company=t.value;
+  else return;
+ }else{
+  const index=Number(t.dataset.crew),field=t.dataset.field;if(!c.splits[index]||!['pct','amount'].includes(field))return;
+  const budget=reservePO(x.po)?payoutBudget(x):Math.round(base*Number(c.housePct??60)/100),pct=field==='amount'?(budget?cents(t.value)/budget*100:0):n;
+  if(t.value===''||!Number.isFinite(n)||!Number.isFinite(pct)||pct<0||pct>100)return invalidPOControl(t,'Enter an amount within the in-house payout, or a percentage from 0 to 100.');
+  patch.crew[index]={pct};
+ }
+ queuePOConfigEdit(x.key,patch);
+ if(t.dataset.config==='sub')renderPayByLine();
+});
 document.addEventListener('keydown',e=>{if(e.target.matches('[data-wp="stage-quick"]')&&e.key==='Enter'){e.preventDefault();e.target.click();return;}if(e.target.matches('[data-wp="stage-toggle"]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.target.click();}});
 document.addEventListener('click',async event=>{const b=event.target.closest('[data-wp]');if(!b)return;let a=b.dataset.wp;const v=b.dataset.value;if(crewNameDrafts.size&&!await flushCrewNames())return;if(a==='print-subs')a='print-subs-detail';else if(a==='print-sub')a='print-sub-detail';try{
  if(!['stage-crew-add','stage-crew-remove','stage-cancel','stage-retry','stage-approve'].includes(a)&&document.querySelector('[data-form="stage-edit"][data-saved="false"]')){if(!await flushEdits())return;}
@@ -1062,11 +1122,11 @@ async function bulkAction(actionName){const ids=[...bulkChosen];if(!ids.length)r
  if(actionName==='bulk-incomplete'){if(await change(d=>{for(const id of ids){if(!d.work[id]||d.lifecycle?.[id]?.incomplete)throw Error('A selected line is no longer a completed bill.');if(Object.values(d.payments).some(p=>!p.voided&&p.lines.some(l=>l.workId===id&&l.amount>0)))throw Error('A selected line has a recorded payment.');d.lifecycle||={};d.lifecycle[id]={...(d.lifecycle[id]||{}),incomplete:true,history:[...(d.lifecycle[id]?.history||[]),{action:'incomplete',at:new Date().toISOString(),by:state.currentUser}]};}})){bulkChosen.clear();mode='work';render();}return;}
  if(actionName==='bulk-unapprove'){if(!confirm('Return '+ids.length+' selected lines to draft for editing?'))return;for(const id of ids){if(!await undoWorkApproval(id))break;bulkChosen.delete(id)}render();}
 }
-const flushEdits=async()=>{for(const pending of [...crewRowFlights.values()])if(!await pending)return false;if(crewNameDrafts.size&&!await flushCrewNames())return false;for(const [key,timer]of autosaveTimers){clearTimeout(timer);autosaveTimers.delete(key)}await waitForLedger();for(const form of document.querySelectorAll('[data-form="stage-edit"][data-saved="false"]')){if(!await saveStageNow(form))return false}return true;};
+const flushEdits=async()=>{if(!validatePOControls())return false;for(const pending of [...crewRowFlights.values()])if(!await pending)return false;if(crewNameDrafts.size&&!await flushCrewNames())return false;for(const [key,timer]of autosaveTimers){clearTimeout(timer);autosaveTimers.delete(key)}await waitForLedger();for(const form of document.querySelectorAll('[data-form="stage-edit"][data-saved="false"]')){if(!await saveStageNow(form))return false}return true;};
 
 buildNav();renderPayByLine();
 
-window.JJTestWorkPay={hasPendingEdits:()=>busy||crewNameDrafts.size>0||crewRowFlights.size>0||autosaveTimers.size>0||!!document.querySelector('[data-form="stage-edit"][data-saved="false"]'),flushEdits,refresh:async()=>{if(busy&&doc)return doc;return load()},costEntries(){return entries().map(costEntry)},openForJob:async m=>{job=String(selectedProject().id);await open(m)}};
+window.JJTestWorkPay={hasPendingEdits:()=>!!document.querySelector('[data-po-invalid]')||busy||crewNameDrafts.size>0||crewRowFlights.size>0||autosaveTimers.size>0||!!document.querySelector('[data-form="stage-edit"][data-saved="false"]'),flushEdits,refresh:async()=>{if(busy&&doc)return doc;return load()},costEntries(){return entries().map(costEntry)},openForJob:async m=>{job=String(selectedProject().id);await open(m)}};
 window.dispatchEvent(new CustomEvent('jj-workpay-ready'));
 const compactPrintStyle=document.createElement('style');compactPrintStyle.textContent=`
 :is(#jj-wp-dialog#jj-wp-dialog#jj-wp-dialog,#jj-wp-print#jj-wp-print#jj-wp-print,#printRoot#printRoot#printRoot) .jj-compact-po{background:#f0f5f9!important;color:#203044!important;border:1px solid #bccbd8!important;border-radius:8px!important;margin:14px 0!important;overflow:visible!important;break-inside:avoid!important;page-break-inside:avoid!important;font:13px/1.45 Arial,sans-serif!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
