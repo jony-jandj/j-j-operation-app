@@ -5,6 +5,8 @@
  let reading=false,writing=false;const generations=new Map();
  const current=()=>{try{return selectedProject()}catch{return null}};
  const client=()=>{try{return cloudClient}catch{return null}};
+ const syncUser=()=>typeof cloudLoadedForUser==='undefined'||(typeof cloudAccountChanged!=='undefined'&&cloudAccountChanged)?null:cloudLoadedForUser;
+ const selectionsActive=()=>!!document.querySelector('#selections.active');
  function entry(id){id=String(id);if(!cache.has(id))cache.set(id,{values:{},ready:false,error:''});return cache.get(id)}
  function statusColors(status){
   if(status==='Favorite')return ['#ede4ff','#54268a','#a984d8'];
@@ -41,7 +43,7 @@
    const yes=data.values[String(id)]===true;
    const text=yes?'★':'☆';if(button.textContent!==text)button.textContent=text;
    button.setAttribute('aria-pressed',String(yes));button.setAttribute('aria-label',(yes?'Remove favorite: ':'Favorite: ')+(item.title||'Selection'));
-   button.disabled=!data.ready||writing;
+   button.disabled=!data.ready||writing||!syncUser();
    button.title=data.error||(data.ready?'Shared with homeowner':'Loading shared favorites…');
    button.style.cssText='position:absolute!important;right:10px!important;bottom:10px!important;top:auto!important;z-index:3!important;display:grid!important;place-items:center!important;width:40px!important;height:40px!important;min-height:40px!important;padding:0!important;border:1px solid #b59a62!important;border-radius:50%!important;box-shadow:0 2px 7px #10243724!important;background:'+(yes?'#e1bf6c':'#fffaf0')+'!important;color:#14234a!important;font-size:28px!important;font-weight:650!important;line-height:1!important;cursor:pointer';
    const badge=card.querySelector('.selection-photo-status');
@@ -57,29 +59,47 @@
   try{return await Promise.race([Promise.resolve(query),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Favorites took too long to respond. Please try again.'));},12000);})]);}
   finally{clearTimeout(timer);}
  }
- async function refresh(){
-  const project=current(),db=client();if(!project||!db||reading||writing||document.hidden)return;
-  const id=String(project.id),data=entry(id),generation=generations.get(id)||0;reading=true;
-  try{const result=await favoriteRequest(db,{p_job:id});if(result.error)throw result.error;if(generation!==(generations.get(id)||0))return;data.values=result.data||{};data.ready=true;data.error=''}
-  catch(error){if(generation!==(generations.get(id)||0))return;data.error=data.ready?'Shared favorites could not refresh. Showing the last saved favorites.':'Shared favorites could not load. Make sure this job has a homeowner link, then refresh.'}
-  finally{reading=false;paint();if(String(current()?.id)!==id)setTimeout(refresh,0)}
+ async function refresh(force=false){
+  const user=syncUser();
+  if(!user||reading||writing||document.hidden||!selectionsActive())return;
+  const project=current(),db=client();if(!project||!db)return;
+  const id=String(project.id),data=entry(id),generation=generations.get(id)||0;
+  if(!force&&data.retryAfter>Date.now())return;
+  reading=true;
+  try{
+   const result=await favoriteRequest(db,{p_job:id});
+   if(result.error)throw result.error;
+   if(user!==syncUser()||generation!==(generations.get(id)||0))return;
+   data.values=result.data||{};data.ready=true;data.error='';data.retryAfter=0;
+  }catch(error){
+   if(user!==syncUser()||generation!==(generations.get(id)||0))return;
+   // A job without a portal link cannot have shared favorites. Retry on re-entry or after a minute.
+   if(error?.message==='Open the current homeowner link to use favorites.')data.retryAfter=Date.now()+60000;
+   data.error=data.ready?'Shared favorites could not refresh. Showing the last saved favorites.':'Shared favorites could not load. Make sure this job has a homeowner link, then refresh.';
+  }finally{
+   reading=false;paint();
+   if(user!==syncUser()||String(current()?.id)!==id)setTimeout(refresh,0);
+  }
  }
  document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-staff-favorite]');if(!button||button.disabled)return;
-  const project=current(),db=client();if(!project||!db||writing)return;
+  const project=current(),db=client(),user=syncUser();if(!project||!db||!user||writing)return;
   const id=String(project.id),itemId=button.dataset.staffFavorite,data=entry(id);
   if(!data.ready||!(project.selections||[]).some(i=>String(i.id)===itemId))return;
   const previous=data.values[itemId]===true;generations.set(id,(generations.get(id)||0)+1);writing=true;data.error='';paint();
-  try{const result=await favoriteRequest(db,{p_job:id,p_item:itemId,p_favorite:!previous,p_expected:previous});if(result.error)throw result.error;data.values=result.data||{};data.ready=true;}
-  catch(error){data.error=error.message||'Favorite did not save. Try again.';}
-  finally{writing=false;paint()}
+  try{const result=await favoriteRequest(db,{p_job:id,p_item:itemId,p_favorite:!previous,p_expected:previous});if(user!==syncUser())return;if(result.error)throw result.error;data.values=result.data||{};data.ready=true;data.retryAfter=0;}
+  catch(error){if(user===syncUser())data.error=error.message||'Favorite did not save. Try again.';}
+  finally{writing=false;paint();if(user!==syncUser()||String(current()?.id)!==id)setTimeout(refresh,0)}
  });
  // Observe only replacement/addition of cards, not our own badge/button updates.
  const observer=new MutationObserver(records=>{
   if(records.some(r=>[...r.addedNodes].some(n=>n.nodeType===1&&(n.matches?.('.selection-card,#selections')||n.querySelector?.('.selection-card'))))){paint();refresh()}
  });
  observer.observe(document.body,{childList:true,subtree:true});
- window.addEventListener('focus',refresh);
+ // Navigation can reuse existing cards, so their insertion alone is not an entry signal.
+ const section=document.getElementById('selections');
+ if(section)new MutationObserver(()=>refresh(true)).observe(section,{attributes:true,attributeFilter:['class']});
+ window.addEventListener('focus',()=>refresh(true));
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
  paint();refresh();setInterval(refresh,8000);
 })();

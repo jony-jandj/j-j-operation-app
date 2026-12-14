@@ -59,11 +59,14 @@
   if(!flight||flight.client!==client){flight={client,promise:snapshot(client,expected)};flights.set(key,flight);flight.promise.finally(()=>{if(flights.get(key)===flight)flights.delete(key)}).catch(()=>{})}
   try{return clone(await flight.promise)}catch(e){if(missing(e)){missingUntil=Date.now()+60000;return oldRequest(query,label,timeout)}throw e}
  };
- function resume(){if(document.hidden||!cloudLoadedForUser)return;if(typeof cloudAccountChanged!=='undefined'&&cloudAccountChanged){setCloudStatus('Sign-in changed','offline');return;}if(window.JJSaveConflicts?.hasPending()){setCloudStatus('Review changes to finish saving','offline');return;}if(cloudSaveQueued){if(!cloudSaveInFlight){cloudRetryCount=0;queueCloudSave()}}else pollCloudState()}
+ function resume(){if(document.hidden||!cloudLoadedForUser)return;if(typeof cloudAccountChanged!=='undefined'&&cloudAccountChanged){setCloudStatus('Sign-in changed','offline');return;}if(window.JJSaveConflicts?.hasPending()){setCloudStatus('Review changes to finish saving','offline');return;}if(!cloudSaveQueued&&!cloudSaveInFlight)void pollCloudState()}
  window.addEventListener('pageshow',resume);window.addEventListener('focus',resume);
- document.addEventListener('focusout',()=>setTimeout(resume,0));
+ // A focus change is not a new edit. Avoid repeated reads when tabbing through fields.
+ let focusTimer;
+ document.addEventListener('focusout',()=>{clearTimeout(focusTimer);focusTimer=setTimeout(resume,600);});
  let manual=false;
  window.JJSyncLatestJobs=async()=>{
+  if(window.JJSaveRefresh)return JJSaveRefresh.sync();
   if(manual||cloudSaveInFlight||cloudPollInFlight){toast('Sync is already running. Please keep the app open.');return}
   if(!cloudLoadedForUser){toast('Sign in before syncing the latest jobs.');return}
   const field=document.activeElement;if(['INPUT','TEXTAREA','SELECT'].includes(field?.tagName))field.blur();

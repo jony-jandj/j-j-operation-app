@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261211-field-print';
+const CACHE_NAME = 'jj-live-20261214-sync-recovery';
 const APP_SHELL = [
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',
@@ -48,8 +48,10 @@ self.addEventListener('fetch', event => {
     let timer;
     try{
       const response=await Promise.race([network,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),4000);})]);
-      if(response)return response;
-      const saved=await cached();return saved||await network;
+      // During a temporary hosting failure use the installed app shell.
+      // API and account requests never pass through this cache.
+      if(response && response.status<500)return response;
+      const saved=await cached();return saved||response||await network;
     }catch{return await cached()||Response.error();}
     finally{clearTimeout(timer);}
   })());

@@ -6248,6 +6248,8 @@ let cloudSaveQueued=false;
 let cloudRetryCount=0;
 let cloudPollTimer=null;
 let cloudPollInFlight=false;
+let cloudRealtimeReady=false;
+let cloudLoginUser=null;
 
 function cloudVersionStamp(value){const text=String(value||''),ms=Date.parse(text);return Number.isFinite(ms)?ms*1000+Number((text.match(/\.(\d+)/)?.[1]||'').padEnd(6,'0').slice(3,6)):0;}
 async function cloudSaveUser(){
@@ -6414,6 +6416,10 @@ function closeCloudSetup(){ return; }
 async function saveCloudSetup(){ return; }
 
 async function cloudSignOut(){
+  cloudLoginUser=null;
+  window.JJSaveRecovery?.cancelReconnect?.();
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer=null;
   try{
     cloudLoadedForUser=null;
     if(cloudClient) await cloudClient.auth.signOut();
@@ -6721,6 +6727,7 @@ function applySignedInUser(displayName){
 }
 
 async function finishCloudLogin(user){
+  cloudLoginUser=user.id;
   let displayName='';
   let appRole='';
 
@@ -6739,6 +6746,7 @@ async function finishCloudLogin(user){
     console.warn('Profile lookup failed',e);
   }
 
+  if(cloudLoginUser!==user.id)return;
   // Prefer the database profile. If a device/browser has a stale local user
   // selected, the authenticated Supabase account always wins.
   if(!applySignedInUser(displayName)){
@@ -6755,6 +6763,7 @@ async function finishCloudLogin(user){
 
 
   await loadCloudState();
+  if(cloudLoginUser!==user.id)return;
   document.getElementById('cloudLoginOverlay')?.classList.add('hidden');
   document.getElementById('loginOverlay')?.classList.add('hidden');
   document.getElementById('passwordResetOverlay')?.classList.add('hidden');
@@ -6769,14 +6778,23 @@ async function finishCloudLogin(user){
   subscribeCloudState();
   syncUserSelector();
   renderAll();
-  setCloudStatus(cloudLoadedForUser?'Live':'Saved on this device · reconnecting',cloudLoadedForUser?'saved':'offline');
+  if(cloudLoadedForUser && !cloudSaveQueued && !cloudSaveInFlight) setCloudStatus('Live','saved');
 }
 async function loadCloudState(){
   cloudLoadedForUser=null;
   if(!cloudClient) throw new Error('Sign in before loading live data.');
-  const {data:{user:loadingUser}}=await cloudSaveStep(cloudClient.auth.getUser(),'Check sign-in before loading');
+  const loginAtStart=cloudLoginUser;
+  const signIn=await cloudSaveStep(cloudClient.auth.getUser(),'Check sign-in before loading');
+  if(cloudLoginUser!==loginAtStart) throw Error('Sign-in changed while loading.');
+  if(signIn.error) throw signIn.error;
+  const loadingUser=signIn.data?.user;
   if(!loadingUser) throw new Error('Sign in before loading live data.');
 
+  if(cloudLoginUser && cloudLoginUser!==loadingUser.id){
+    cloudAccountChanged=true;
+    setCloudStatus('Sign-in changed','offline');
+    throw Error('The signed-in account changed. Sign in again before syncing.');
+  }
   setCloudStatus('Syncing','saving');
 
   const {data,error}=await cloudStateRequest(cloudClient
@@ -6790,6 +6808,7 @@ async function loadCloudState(){
     throw error;
   }
 
+  if(cloudLoginUser!==loginAtStart) throw Error('Sign-in changed while loading.');
   if(data?.state && Array.isArray(data.state.projects)){
     cloudApplying=true;
     try{
@@ -6811,7 +6830,8 @@ async function loadCloudState(){
     ensurePreconData();
     cloudBaseState=remotePhotoBaseline;
     persistStateLocally();
-    if(restoredPhotos || !cloudValuesEqual(sharedCloudState(state),remotePhotoBaseline)) cloudSaveQueued=true;
+    cloudSaveQueued=!!restoredPhotos || !cloudValuesEqual(sharedCloudState(state),remotePhotoBaseline);
+    cloudRetryCount=0;
     }finally{cloudApplying=false;}
     cloudLastRemoteAt=Date.parse(data.updated_at||0)||Date.now();
     cloudLastRemoteVersion=data.updated_at||null;
@@ -6838,7 +6858,8 @@ function cloudEditorActive(){
   || !!window.JJTestWorkPay?.hasPendingEdits?.() || ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
 }
 async function pollCloudState(){
-  if(!cloudClient || cloudPollInFlight || cloudApplying || cloudSaveInFlight || cloudSaveQueued || document.hidden || cloudEditorActive()) return;
+  if(!cloudClient || !cloudLoadedForUser || cloudAccountChanged || cloudPollInFlight || cloudApplying || cloudSaveInFlight || cloudSaveQueued || document.hidden || cloudEditorActive()) return false;
+  const pollingUser=cloudLoadedForUser;
   cloudPollInFlight=true;
   try{
     // Check only the version first: unchanged polls must not download project photos/data.
@@ -6846,19 +6867,21 @@ async function pollCloudState(){
       .from('app_state').select('updated_at').eq('org_id',CLOUD_ORG_ID).maybeSingle(),'Check cloud version');
     if(versionError) throw versionError;
     const versionAt=Date.parse(version?.updated_at||0)||0;
-    if(!versionAt || cloudSaveInFlight || cloudSaveQueued) return;
-    if(cloudVersionStamp(version?.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&versionAt<=cloudLastRemoteAt)){setCloudStatus('Live','saved');return;}
+    if(!versionAt) throw Error('Could not confirm the current job version.');
+    if(pollingUser!==cloudLoadedForUser || cloudAccountChanged || cloudSaveInFlight || cloudSaveQueued) return false;
+    if(cloudVersionStamp(version?.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&versionAt<=cloudLastRemoteAt)){setCloudStatus('Live','saved');return true;}
     const {data:incoming,error}=await cloudStateRequest(cloudClient
       .from('app_state')
       .select('state,updated_at')
       .eq('org_id',CLOUD_ORG_ID)
       .maybeSingle(),'Refresh cloud data');
     if(error) throw error;
-    if(!incoming?.state || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
+    if(!Array.isArray(incoming?.state?.projects)) throw Error('The job list is incomplete.');
+    if(pollingUser!==cloudLoadedForUser || cloudAccountChanged || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return false;
     const incomingAt=Date.parse(incoming.updated_at||0)||0;
     if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)){
       setCloudStatus('Live','saved');
-      return;
+      return true;
     }
 
     cloudLastRemoteAt=incomingAt;cloudLastRemoteVersion=incoming.updated_at||null;
@@ -6883,9 +6906,12 @@ async function pollCloudState(){
     syncUserSelector();
     setCloudStatus('Live','saved');
     if(!cloudValuesEqual(sharedCloudState(state),remoteShared)) queueCloudSave();
+    return !cloudSaveQueued;
   }catch(error){
     cloudApplying=false;
+    if(pollingUser===cloudLoadedForUser && !cloudSaveInFlight && !cloudSaveQueued) setCloudStatus('Connection interrupted · retrying','offline');
     console.warn('Cloud live check failed',error);
+    return false;
   }finally{
     cloudPollInFlight=false;
   }
@@ -6898,6 +6924,7 @@ function subscribeCloudState(){
     try{ cloudClient.removeChannel(cloudChannel); }catch(e){}
   }
 
+  cloudRealtimeReady=false;
   cloudChannel=cloudClient
     .channel('jj-app-state')
     .on(
@@ -6910,7 +6937,7 @@ function subscribeCloudState(){
       },
       payload=>{
         const incoming=payload.new;
-        if(!incoming?.state || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
+        if(!cloudLoadedForUser || cloudAccountChanged || !Array.isArray(incoming?.state?.projects) || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
 
         const incomingAt=Date.parse(incoming.updated_at||0)||Date.now();
         if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)) return;
@@ -6950,33 +6977,40 @@ function subscribeCloudState(){
       }
     )
     .subscribe(status=>{
-      // Realtime connectivity does not acknowledge pending or failed saves.
-      if(status==='SUBSCRIBED' && !cloudSaveInFlight && !cloudSaveQueued && cloudRetryCount===0) setCloudStatus('Live','saved');
-      if(status==='CHANNEL_ERROR' || status==='TIMED_OUT'){
-        setCloudStatus('Reconnecting','saving');
-        pollCloudState();
-      }
+      // A socket reconnect is not a save receipt. Check the database version first.
+      cloudRealtimeReady=status==='SUBSCRIBED';
+      if(!cloudLoadedForUser || cloudAccountChanged || cloudSaveInFlight || cloudSaveQueued) return;
+      if(cloudRealtimeReady || status==='CHANNEL_ERROR' || status==='TIMED_OUT') void pollCloudState();
     });
 
   clearInterval(cloudPollTimer);
-  cloudPollTimer=setInterval(pollCloudState,2500);
+  let lastCheck=Date.now();
+  cloudPollTimer=setInterval(()=>{
+    if(cloudRealtimeReady && Date.now()-lastCheck<15000) return;
+    lastCheck=Date.now();
+    void pollCloudState();
+  },5000);
   if(!window.jjCloudVisibilityBound){
     window.jjCloudVisibilityBound=true;
-    const resume=()=>{
-      if(document.hidden||cloudSaveInFlight)return;
-      if(cloudSaveQueued){cloudRetryCount=0;queueCloudSave();}else pollCloudState();
-    };
-    document.addEventListener('visibilitychange',resume);
-    window.addEventListener('online',resume);
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden && !cloudSaveQueued) void pollCloudState();
+    });
+    window.addEventListener('online',()=>{
+      if(!cloudLoadedForUser || cloudAccountChanged || cloudSaveInFlight) return;
+      if(cloudSaveQueued){cloudRetryCount=0;queueCloudSave();}else void pollCloudState();
+    });
   }
 }
 
 function queueCloudSave(){
-  if(cloudApplying || !cloudClient || !cloudLoadedForUser) return;
+  if(cloudApplying || !cloudClient || !cloudLoadedForUser || cloudAccountChanged) return;
   if(!cloudSaveInFlight && !cloudSaveQueued && cloudRetryCount===0 && cloudBaseState && cloudValuesEqual(sharedCloudState(state),cloudBaseState)){
     clearTimeout(cloudSaveTimer);cloudSaveQueued=false;return;
   }
   cloudSaveQueued=true;
+  // An in-flight save checks for newer edits on completion. Keep a failed
+  // attempt's existing backoff even when an input loses focus or the app updates.
+  if(cloudSaveInFlight || (cloudRetryCount>0 && cloudSaveTimer!==null)) return;
   clearTimeout(cloudSaveTimer);
   if(globalThis.JJSaveConflicts?.hasPending()){setCloudStatus('Review changes to finish saving','offline');return;}
   setCloudStatus('Saving…','saving');
@@ -6984,6 +7018,9 @@ function queueCloudSave(){
 }
 
 async function pushCloudState(){
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer=null;
+  if(cloudAccountChanged || !cloudLoadedForUser) return;
   window.JJAutomaticSync?.capture(state,cloudBaseState);
   if(globalThis.JJSaveConflicts?.hasPending()){cloudSaveQueued=true;clearTimeout(cloudSaveTimer);setCloudStatus('Review changes to finish saving','offline');return;}
   if(typeof navigator!=='undefined' && !navigator.onLine){cloudSaveQueued=true;setCloudStatus('Saved on this device · waiting for connection','offline');return;}
@@ -6995,8 +7032,10 @@ async function pushCloudState(){
   cloudSaveInFlight=true;
   cloudSaveQueued=false;
 
+  const savingUser=cloudLoadedForUser;
   try{
     const user=await cloudSaveUser();
+    if(savingUser!==cloudLoadedForUser)return;
     if(!user){
       cloudSaveQueued=true;cloudRetryCount=4;setCloudStatus('Sign in to finish saving','offline');
       return;
@@ -7012,6 +7051,7 @@ async function pushCloudState(){
     // exact version, so a concurrent change cannot be overwritten.
     const versionResult=await cloudStateRequest(cloudClient.from('app_state')
       .select('updated_at').eq('org_id',CLOUD_ORG_ID).maybeSingle(),'Check save version');
+    if(savingUser!==cloudLoadedForUser)return;
     if(versionResult.error)throw versionResult.error;
     if(!versionResult.data)throw Error('Live data is missing. Saving is blocked.');
     let latest;
@@ -7022,17 +7062,18 @@ async function pushCloudState(){
         .select('state,updated_at').eq('org_id',CLOUD_ORG_ID).maybeSingle(),'Read latest cloud data');
       if(result.error)throw result.error;latest=result.data;
     }
-    if(!latest?.state || !Array.isArray(latest.state.projects)){cloudLoadedForUser=null;throw new Error('Live data is missing or invalid. Saving is blocked.');}
+    if(!latest?.state || !Array.isArray(latest.state.projects)){throw new Error('Live data is missing or invalid. Saving is blocked.');}
 
+    if(savingUser!==cloudLoadedForUser)return;
     let sharedState=sharedCloudState(state);
-    if(latest?.state){
-      const latestShared=sharedCloudState(latest.state);
+    const latestShared=latest.state===cloudBaseState ? cloudBaseState : sharedCloudState(latest.state);
+    {
       const latestAt=Date.parse(latest.updated_at||0)||0;
       if(!cloudBaseState) cloudBaseState=latestShared;
       if(globalThis.JJSaveConflicts && !globalThis.JJSaveConflicts.check(cloudBaseState,sharedState,latestShared)){
         const error=new Error('Another device changed the same information. Use Review changes before saving.');error.code='JJ_SAVE_CONFLICT';throw error;
       }
-      if(latestAt>cloudLastRemoteAt || !cloudValuesEqual(latestShared,cloudBaseState)){
+      if(latestAt>cloudLastRemoteAt || (latestShared!==cloudBaseState && !cloudValuesEqual(latestShared,cloudBaseState))){
         const photoSource=sharedState;
         sharedState=mergeCloudValues(cloudBaseState,sharedState,latestShared,{remoteAt:latestAt});
         JJSelectionPhotos.recover(sharedState,photoSource);
@@ -7056,7 +7097,7 @@ async function pushCloudState(){
     let saved;
     // A lost response can follow a committed write. Confirm that snapshot
     // before issuing another full photo-containing update.
-    if(cloudValuesEqual(sharedCloudState(latest.state),sentState)){
+    if(cloudValuesEqual(latestShared,sentState)){
       saved=latest;
     }else{
     let write=cloudClient.from('app_state');
@@ -7070,6 +7111,7 @@ async function pushCloudState(){
     // version separately so photo serialization cannot prolong that transaction.
     const {data:receipt,error}=await cloudStateRequest(write.select('updated_at').maybeSingle(),'Save cloud data',45000);
     if(error) throw error;
+    if(savingUser!==cloudLoadedForUser)return;
     if(!receipt) throw new Error('Another device saved changes. Retrying your pending changes.');
     const verification=await cloudStateRequest(cloudClient.from('app_state')
       .select('state,updated_at').eq('org_id',CLOUD_ORG_ID)
@@ -7078,18 +7120,20 @@ async function pushCloudState(){
     saved=verification.data;
     if(!saved) throw new Error('Another device saved while verifying. Retrying your pending changes.');
     }
+    if(savingUser!==cloudLoadedForUser)return;
     // Database validation must not silently turn an approval back into Draft.
-    if(!cloudValuesEqual(sharedCloudState(saved.state),sentState)){
+    if(saved!==latest && !cloudValuesEqual(sharedCloudState(saved.state),sentState)){
       throw new Error('Cloud validation changed the save. Your changes remain on this device; check the P.O. approval database update.');
     }
     cloudAccountChanged=false;
-    cloudBaseState=cloneCloudValue(sentState);
+    cloudBaseState=sentState;
     cloudLastRemoteAt=Date.parse(saved.updated_at)||Date.parse(now);cloudLastRemoteVersion=saved.updated_at||now;
     cloudRetryCount=0;
     cloudSaveQueued=!cloudValuesEqual(sharedCloudState(state),sentState);
     persistStateLocally();
     setCloudStatus(cloudSaveQueued?'Saving…':'Saved',cloudSaveQueued?'saving':'saved');
   }catch(err){
+    if(savingUser!==cloudLoadedForUser)return;
     console.error('Cloud save failed',err);
     if(err.code==='JJ_SAVE_CONFLICT'){
       cloudRetryCount=4;cloudSaveQueued=true;clearTimeout(cloudSaveTimer);
@@ -7099,7 +7143,8 @@ async function pushCloudState(){
     cloudRetryCount+=1;
     cloudSaveQueued=true;
     clearTimeout(cloudSaveTimer);
-    setCloudStatus('Changes kept on this device · retrying automatically','offline');
+    const slow=/timed out|timeout|network|failed to fetch|fetch failed|load failed|connection/i.test(String(err?.message||err));
+    setCloudStatus(slow?'Server not responding · retrying save':'Save not confirmed · retrying','offline');
     cloudSaveTimer=setTimeout(pushCloudState,Math.min(30000,750*2**Math.min(cloudRetryCount-1,6)));
 
   }finally{
@@ -7115,13 +7160,14 @@ function retryCloudSave(){
 
 function saveState(show=true){
   window.JJAutomaticSync?.capture(state,cloudBaseState);
-  const fullLocalSave=persistStateLocally();
+  persistStateLocally();
   queueCloudSave();
-  if(show) toast(cloudClient?'Saving to cloud…':(fullLocalSave?'Saved on this device':'Saving complete device backup…'));
+  if(show) toast(!cloudLoadedForUser?'Waiting for connection…':cloudSaveInFlight||cloudSaveQueued?'Saving to cloud…':'No new changes to sync.');
 }
 
 function persistStateLocally(){
-  try{return JJLocalBackup.write(state,{base:cloudBaseState});}
+  // A failed startup must keep the last known server copy for the next three-way merge.
+  try{return JJLocalBackup.write(state,{base:cloudBaseState ?? JJLocalBackup.recovery?.()?.base ?? null});}
   catch(err){console.error('Full device backup failed',err);window.dispatchEvent(new CustomEvent('jj-backup-status',{detail:{ok:false}}));return false;}
 }
 function toast(text){
@@ -11054,7 +11100,7 @@ if ('serviceWorker' in navigator) {
 </script>
 
 <!-- Selections / homeowner enhancements. This must load after the app script. -->
-<script src="./selections-metadata.js?v=20261207-product-links"></script>
+<script src="./selections-metadata.js?v=20261214-sync-recovery"></script>
 <script src="selection-budgets.js?v=20261101-allowance"></script><script src="selection-group-order.js?v=20261021-link-photo"></script>
 <script src="./customer-view.js?v=20261204-homeowner-speed"></script>
 <script src="./homeowner-add-queue.js?v=20261126-background-add"></script><script src="./customer-simple-add.js?v=20261126-background-add"></script><script src="./customer-overlay.js?v=20261126-background-add"></script>
@@ -11072,8 +11118,8 @@ document.addEventListener('click',function(e){
   }
 });
 </script>
-<script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261116b"></script>
-<script src="save-conflicts.js?v=20261208-automatic-sync"></script><script src="selection-group-rules.js?v=20261208-automatic-sync"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
+<script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261214-sync-recovery"></script>
+<script src="save-conflicts.js?v=20261208-automatic-sync"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
 <script src="selection-editor-guard.js?v=20261126-editor-safety"></script><script src="selection-photo-recovery.js?v=20261201-selection-clarity"></script><script src="homeowner-photo-viewer.js?v=20261201-contractor-photo"></script></html>
 
 <script>
@@ -11087,7 +11133,7 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261208-automatic-sync"></script>
+<script src="work-pay.js?v=20261214-sync-recovery"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
@@ -11098,8 +11144,8 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <script src="./request-work-push.js"></script>
 
-<script src="staff-favorites.js?v=20261126-favorite-reliability"></script>
+<script src="staff-favorites.js?v=20261214-sync-recovery"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
-<script src="save-before-refresh.js?v=20261208-automatic-sync"></script>
+<script src="save-before-refresh.js?v=20261214-sync-recovery"></script>
 <script src="operations-backup.js?v=20261208-automatic-sync"></script>

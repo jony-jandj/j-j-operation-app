@@ -676,7 +676,19 @@ function ensurePOPayouts(retry=false){
 }
 window.addEventListener('online',()=>{if(document.getElementById('paybyline')?.classList.contains('active')&&poHubView==='splits')ensurePOPayouts(true);});
 function load(){if(!ledgerLoadFlight)ledgerLoadFlight=readLedger().finally(()=>{ledgerLoadFlight=null});return ledgerLoadFlight;}
-async function readLedger(){const firstLoad=!doc;if(!cloudClient)throw Error('Sign in to cloud before using Job Closeout.');const r=await ledgerRPC('jj_work_pay_read');if(r.error)throw Error((['PGRST202','42P01','42883'].includes(r.error.code)?'Job Closeout setup is missing. ':'Could not load Job Closeout. Retry Refresh; your local entries are kept. ')+(r.error.message||'Check your connection.'));if(!doc||Number(r.data.revision)>=revision){doc=r.data.document;revision=Number(r.data.revision)}if(firstLoad)renderPayByLine();return doc;}
+async function readLedger(){
+ const firstLoad=!doc;
+ if(!cloudClient)throw Error('Sign in to cloud before using Job Closeout.');
+ const r=await ledgerRPC('jj_work_pay_read');
+ if(r.error)throw Error((['PGRST202','42P01','42883'].includes(r.error.code)?'Job Closeout setup is missing. ':'Could not load Job Closeout. Retry Refresh. Your local entries are kept. ')+(r.error.message||'Check your connection.'));
+ const next=r.data?.document,version=r.data?.revision;
+ if(!Number.isSafeInteger(version)||version<revision||!['work','payments','configs','companies'].every(key=>next?.[key]&&typeof next[key]==='object'&&!Array.isArray(next[key]))){
+  throw Error('Could not confirm the latest Job Closeout revision.');
+ }
+ doc=next;revision=version;
+ if(firstLoad)renderPayByLine();
+ return doc;
+}
 let ledgerNeedsRefresh=false;
 function ledgerSaveNotice(message,failed=false){
  for(const root of [document.getElementById('paybyline'),document.getElementById('jj-workpay'),document.getElementById('jj-wp-dialog')]){
@@ -825,6 +837,41 @@ function render(){if(!doc){page.innerHTML=summaryBackButton()+'<h2>Job Closeout<
  page.innerHTML+=`<h3>Approved work awaiting completion</h3><p>Mark finished work complete to move it into In-house bills or Subs bills.</p>${groupedCloseout(pending,x=>x,items=>`<div class="table-wrap"><table>${items.map(x=>{const assigned=closeoutAssignment(x);return `<tr><td>${closeoutParentGroup(x)}${action('po-detail',x.key,getPOBaseTitle(x.po)+' · '+x.p.name+' · '+x.po.id)}<br>${E(x.p.name)} · ${E(getPOBaseTitle(x.po))}<div class="jj-po-owner">${assigned.isSub?'Sub':'In-house'}: ${E(assigned.names)}</div></td><td><strong>${hasBill(x.key)?'Partially Complete':'In progress'}</strong>${progressPaymentHTML(x)}${action('scope-print',x.key,'Print scope')}${action('complete',x.key,'Work complete')}${canApprovePO()?action('unapprove-edit',x.key,'Undo Approval'):''}</td></tr>`;}).join('')}</table></div>`,'closeout-pending')||'<p>No approved work awaiting completion matches these filters.</p>'}`;const partial=rows().filter(r=>{const t=ticketProgress(r.workId);return !incomplete(r.workId)&&t.paid>0&&t.remaining>0&&(!job||String(r.w.jobId)===String(job))&&(kind==='Everyone'||r.w.kind===kind)&&(!closeoutSub||(r.w.kind==='Sub'&&(r.companyId||'__unassigned__')===closeoutSub));});if(partial.length)page.innerHTML+='<h3>Completed work · Partially paid</h3>'+recordsTable(partial);}
 
 let openingView=0,checkingView=false,viewReadFailed=false;
+let balanceRetryTimer=null,balanceRetryDelay=10000;
+function scheduleBalanceRead(){
+ clearTimeout(balanceRetryTimer);
+ if(!viewReadFailed||!page.classList.contains('active'))return;
+ balanceRetryTimer=setTimeout(retryFailedRead,balanceRetryDelay);
+ balanceRetryDelay=Math.min(60000,balanceRetryDelay*2);
+}
+// Only retry a failed READ. Never replay a completion, approval or payment.
+async function retryFailedRead(){
+ if(!viewReadFailed||checkingView||!page.classList.contains('active'))return;
+ if(document.hidden||navigator.onLine===false||busy||dialog.open||
+    (typeof cloudLoadedForUser!=='undefined'&&!cloudLoadedForUser)||
+    (typeof cloudAccountChanged!=='undefined'&&cloudAccountChanged)){
+  scheduleBalanceRead();return;
+ }
+ clearTimeout(balanceRetryTimer);
+ const request=openingView;
+ checkingView=true;
+ viewLoadNotice('Checking the latest balances…');
+ try{
+  await load();
+  if(request!==openingView)return;
+  checkingView=false;
+  if(!page.classList.contains('active'))return;
+  viewReadFailed=false;balanceRetryDelay=10000;
+  render();viewLoadNotice('Latest payment records loaded.');
+ }catch(error){
+  if(request!==openingView)return;
+  checkingView=false;viewReadFailed=true;
+  viewLoadNotice('Balances unconfirmed. Retrying automatically. Printing and payments are paused.',true);
+  scheduleBalanceRead();
+ }
+}
+window.addEventListener('online',retryFailedRead);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void retryFailedRead();});
 function viewLoadNotice(message,failed=false){
  let notice=page.querySelector('[data-ledger-load]');if(!notice){notice=document.createElement('div');notice.dataset.ledgerLoad='';notice.className='toolbar';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');page.prepend(notice)}
  notice.replaceChildren(document.createTextNode(message));
@@ -841,13 +888,14 @@ page.addEventListener('click',e=>{
 },true);
 page.addEventListener('submit',e=>{if(checkingView||viewReadFailed){e.preventDefault();e.stopImmediatePropagation();}},true);
 async function open(m){
+ clearTimeout(balanceRetryTimer);balanceRetryDelay=10000;
  const request=++openingView;summaryReturnProjectId=selectedProject()?.id??null;mode=m;closeoutSub='';
  if(window.innerWidth<=1180){if(typeof closeMobileSidebar==='function')closeMobileSidebar();if(typeof closeSidebarDrawer==='function')closeSidebarDrawer();}
  go('jj-workpay');page.classList.add('active');checkingView=true;viewReadFailed=false;
  if(doc)render();else page.innerHTML=summaryBackButton()+'<h2>'+E(m==='inhouse'?'In-house bills':m==='subs'?'Subs bills':'Job Closeout')+'</h2>';
  viewLoadNotice(doc?'Showing previously loaded records · checking the latest balances…':'Loading payment records…');
  try{await load();if(request!==openingView)return;checkingView=false;render();viewLoadNotice('Latest payment records loaded.');}
- catch(e){if(request!==openingView)return;checkingView=false;viewReadFailed=true;viewLoadNotice((doc?'Previously loaded records only. ':'')+'Could not check the latest balances. Retry loading before printing or recording a payment.',true);}
+ catch(e){if(request!==openingView)return;checkingView=false;viewReadFailed=true;viewLoadNotice((doc?'Previously loaded records only. ':'')+'Balances unconfirmed. Retrying automatically. Printing and payments are paused.',true);scheduleBalanceRead();}
 }
 
 function printContent(title,html){const separate=(html.match(/class="jj-print-recipient"/g)||[]).length>1;modal(title,(separate?'<p class="jj-print-pagination-note">Each employee / payee starts on a separate printed page.</p>':'')+html+`<p>${action('print','','Print copy')}</p>`);if(['work','inhouse','subs','bills'].includes(mode)&&page.classList.contains('active'))chooseCloseoutPrint();}
@@ -1169,7 +1217,7 @@ const flushEdits=async()=>{if(!validatePOControls())return false;for(const pendi
 
 buildNav();renderPayByLine();
 
-window.JJTestWorkPay={hasPendingEdits:()=>!!document.querySelector('[data-po-invalid]')||busy||crewNameDrafts.size>0||crewRowFlights.size>0||autosaveTimers.size>0||!!document.querySelector('[data-form="stage-edit"][data-saved="false"]'),flushEdits,refresh:async()=>{if(busy&&doc)return doc;return load()},costEntries(){const list=entries().map(costEntry);for(const p of state.projects||[]){const used=jobTouchupUsed(p);if(used)list.push({projectId:String(p.id),category:'Touch-up funding used',costCode:'',kind:'house',fundingAdjustment:true,builder:0,baseline:used,committed:0,pending:0,touchup:-used});}return list;},openForJob:async m=>{job=String(selectedProject().id);await open(m)}};
+window.JJTestWorkPay={retryFailedRead,hasPendingEdits:()=>!!document.querySelector('[data-po-invalid]')||busy||crewNameDrafts.size>0||crewRowFlights.size>0||autosaveTimers.size>0||!!document.querySelector('[data-form="stage-edit"][data-saved="false"]'),flushEdits,refresh:async()=>{if(busy&&doc)return doc;return load()},costEntries(){const list=entries().map(costEntry);for(const p of state.projects||[]){const used=jobTouchupUsed(p);if(used)list.push({projectId:String(p.id),category:'Touch-up funding used',costCode:'',kind:'house',fundingAdjustment:true,builder:0,baseline:used,committed:0,pending:0,touchup:-used});}return list;},openForJob:async m=>{job=String(selectedProject().id);await open(m)}};
 window.dispatchEvent(new CustomEvent('jj-workpay-ready'));
 const compactPrintStyle=document.createElement('style');compactPrintStyle.textContent=`
 :is(#jj-wp-dialog#jj-wp-dialog#jj-wp-dialog,#jj-wp-print#jj-wp-print#jj-wp-print,#printRoot#printRoot#printRoot) .jj-compact-po{background:#f0f5f9!important;color:#203044!important;border:1px solid #bccbd8!important;border-radius:8px!important;margin:14px 0!important;overflow:visible!important;break-inside:avoid!important;page-break-inside:avoid!important;font:13px/1.45 Arial,sans-serif!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}

@@ -304,21 +304,19 @@
     return originalMergeCloudValues(base, local, incoming);
   };
 
-  const originalSaveState = saveState;
-  saveState = function(show = true) {
-    markPending();
-    const result = originalSaveState.apply(this, arguments);
-    queueSnapshot(true);
-    return result;
-  };
-
+  // saveState also persists device-only navigation. Only actual shared edits
+  // should arm recovery or a later retry.
   const originalQueueCloudSave = queueCloudSave;
   queueCloudSave = function() {
-    if (!cloudApplying && (!cloudBaseState || !cloudValuesEqual(sharedCloudState(state),cloudBaseState))) {
+    const result=originalQueueCloudSave.apply(this,arguments);
+    if(cloudApplying) return result;
+    const base=cloudBaseState ?? window.JJLocalBackup?.recovery?.()?.base;
+    if(cloudSaveQueued || (!cloudLoadedForUser && (!base || !cloudValuesEqual(sharedCloudState(state),base)))){
+      if(!cloudLoadedForUser)cloudSaveQueued=true;
       markPending();
-      queueSnapshot(true);
+      queueSnapshot(true,state,base);
     }
-    return originalQueueCloudSave.apply(this, arguments);
+    return result;
   };
 
   const originalPushCloudState = pushCloudState;
@@ -335,57 +333,65 @@
   };
 
   const originalLoadCloudState = loadCloudState;
-  loadCloudState = async function() {
-    const localBeforeLoad=clone(state),baseline=window.JJLocalBackup?.recovery?.()?.base;
-    let result;
-    try{result=await originalLoadCloudState.apply(this,arguments);}
-    catch(error){
-      const networkFailure=!navigator.onLine||/timed out|network|failed to fetch|fetch failed|offline/i.test(String(error?.message||error));
-      if(!Array.isArray(localBeforeLoad?.projects)||!localBeforeLoad.projects.length||!networkFailure)throw error;
-      state=localBeforeLoad;ensureUserData();ensurePreconData();if(typeof ensureSelectionsData==='function')ensureSelectionsData();
-      persistStateLocally();markPending();queueSnapshot(true,state,baseline);void flushSnapshot().catch(warnStorage);
-      setCloudStatus('Saved on this device · reconnecting','offline');return;
+  let reconnectNeeded=false,loadFlight=null;
+  async function loadWithRecovery(...args) {
+    const login=cloudLoginUser;
+    try{
+      await originalLoadCloudState.apply(this,args);
+    }catch(error){
+      const networkFailure=!navigator.onLine||/timed out|timeout|network|failed to fetch|fetch failed|load failed|offline|connection interrupted/i.test(String(error?.message||error));
+      if(login!==cloudLoginUser||!Array.isArray(state?.projects)||!state.projects.length||!networkFailure)throw error;
+      // The failed read did not apply a remote snapshot. Keep the latest editor
+      // state, including changes made while waiting, and its original merge base.
+      reconnectNeeded=true;
+      const baseline=cloudBaseState ?? window.JJLocalBackup?.recovery?.()?.base;
+      const pending=!!cloudSaveQueued || !baseline || !cloudValuesEqual(sharedCloudState(state),baseline);
+      persistStateLocally();
+      if(pending){cloudSaveQueued=true;markPending();}
+      queueSnapshot(pending,state,baseline);
+      void flushSnapshot().catch(warnStorage);
+      setCloudStatus(pending?'Offline · waiting to sync edits':'Offline · reconnecting','offline');
+      return;
     }
-    // The primary loader already rebased recovery against the current server.
-    // Reapplying the older secondary snapshot here used to reintroduce conflicts.
-    const pending=!!cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState);
-    pending?markPending():clearPending();queueSnapshot(pending,state,cloudBaseState);void flushSnapshot().catch(warnStorage);
-    if(pending)queueCloudSave();return result;
+    reconnectNeeded=false;
+    const pending=!!cloudSaveQueued;
+    pending?markPending():clearPending();
+    queueSnapshot(pending,state,cloudBaseState);
+    void flushSnapshot().catch(warnStorage);
+    if(!pending)setCloudStatus('Live','saved');
+  }
+  loadCloudState = function(...args){
+    if(!loadFlight)loadFlight=loadWithRecovery.apply(this,args).finally(()=>{loadFlight=null});
+    return loadFlight;
   };
 
-  const originalFinishCloudLogin = finishCloudLogin;
-  finishCloudLogin = async function() {
-    const result = await originalFinishCloudLogin.apply(this, arguments);
-    if (localStorage.getItem(PENDING_KEY) === '1' || cloudSaveQueued) {
-      setCloudStatus('Saved on this device · syncing…', 'saving');
-    }
-    return result;
-  };
-
-  window.JJSaveRecovery={flush:flushSnapshot,hasPending:()=>!!snapshotTimer||!!queuedSnapshot||snapshotWritesInFlight>0};
-
-  let retryInFlight = false;
+  let retryInFlight=false;
   async function retryPendingSave() {
-    if (window.JJSaveConflicts?.hasPending() || retryInFlight || !navigator.onLine || !cloudClient || cloudApplying || cloudSaveInFlight) return;
-    let isPending = false;
-    try { isPending = localStorage.getItem(PENDING_KEY) === '1' || !!cloudSaveQueued; }
-    catch (error) { warnStorage(error); isPending = !!cloudSaveQueued; }
-    if (!isPending) return;
-    retryInFlight = true;
+    if (window.JJSaveConflicts?.hasPending() || retryInFlight || !navigator.onLine || !cloudClient || cloudApplying || cloudSaveInFlight || cloudAccountChanged || loadFlight) return;
+    retryInFlight=true;
     try {
       if (!cloudLoadedForUser) {
+        if(!reconnectNeeded || cloudEditorActive())return;
         try { await loadCloudState(); }
         catch (error) { console.warn('J&J cloud reconnect failed:', error); return; }
+        if(!cloudLoadedForUser)return;
+        if(window.JJAutomaticSync)JJAutomaticSync.repaint(()=>renderAll());else renderAll();
+        // The primary loader schedules any remaining edits after merging.
+        return;
       }
-      if (!cloudLoadedForUser) return;
-      cloudRetryCount = 0;
-      cloudSaveQueued = true;
-      setCloudStatus('Retrying saved changes…', 'saving');
+      // The save timer owns backoff. The safety interval only picks up a
+      // stranded queue, never a stale localStorage marker from another tab.
+      if(!cloudSaveQueued || cloudSaveTimer!==null)return;
+      setCloudStatus('Retrying saved changes…','saving');
       await pushCloudState();
-    } finally {
-      retryInFlight = false;
-    }
+    }finally{retryInFlight=false;}
   }
+  window.JJSaveRecovery={
+    flush:flushSnapshot,
+    hasPending:()=>!!snapshotTimer||!!queuedSnapshot||snapshotWritesInFlight>0,
+    cancelReconnect(){reconnectNeeded=false;},
+    reconnect:retryPendingSave
+  };
 
   window.addEventListener('online', retryPendingSave);
   document.addEventListener('visibilitychange', () => {

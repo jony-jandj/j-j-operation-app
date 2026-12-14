@@ -26,6 +26,25 @@
     try { return state; } catch { return null; }
   }
 
+  function syncUser(){
+    return typeof cloudLoadedForUser==='undefined' || (typeof cloudAccountChanged!=='undefined' && cloudAccountChanged)
+      ? null : cloudLoadedForUser;
+  }
+
+  // The merge only needs project matching and the pre-request choice fields.
+  // Keep those detached without copying photos, estimates and P.O.s on every poll.
+  function choiceBaseline(){
+    const projects=currentState()?.projects;
+    if(!Array.isArray(projects)) return {projects:[]};
+    return {projects:projects.map(project=>({
+      id:project.id,jobNo:project.jobNo,name:project.name,
+      selections:Array.isArray(project.selections) ? project.selections.map(item=>({
+        id:item.id,status:item.status,homeownerSelected:item.homeownerSelected,
+        homeownerSelectedAt:item.homeownerSelectedAt
+      })) : []
+    }))};
+  }
+
   function saveRecoverySnapshot(reason='before-sync'){
     const s=currentState();
     if(!s?.projects) return;
@@ -217,7 +236,8 @@
   async function safeManualSync(){
     if(hasPendingSave()){try{toast("Please wait for your current save to finish")}catch{};return;}
     if(safeSyncBusy) return;
-    if(!safeRpc){
+    const user=syncUser();
+    if(!safeRpc || !user){
       try{ toast('Cloud is still connecting'); }catch{}
       return;
     }
@@ -228,8 +248,9 @@
 
     safeSyncBusy=true;
     try{
-      const baseline=clone(currentState());
+      const baseline=choiceBaseline();
       const {data,error}=await selectionSyncRequest('jj_portal_sync',{p_job:String(project.id)});
+      if(user!==syncUser()) return;
       if(error) throw error;
       if(!data){
         try{ toast('No new homeowner updates'); }catch{}
@@ -251,7 +272,8 @@
   }
 
   async function safeAutoSync(){
-    if(safeSyncBusy || hasPendingSave() || document.hidden || !safeRpc) return;
+    const user=syncUser();
+    if(!user || safeSyncBusy || hasPendingSave() || document.hidden || !safeRpc) return;
 
     // Avoid changing state while the user is editing.
     if(document.querySelector('.selection-modal-backdrop.open')
@@ -262,9 +284,9 @@
 
     safeSyncBusy=true;
     try{
-      const baseline=clone(currentState());
+      const baseline=choiceBaseline();
       const {data,error}=await selectionSyncRequest('jj_portal_sync_pending');
-      if(!error && data){
+      if(user===syncUser() && !error && data){
         safeMergeRemoteState(data,'auto-homeowner-sync',baseline);
       }
     }catch(err){

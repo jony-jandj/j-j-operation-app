@@ -3,30 +3,59 @@
  let syncing=null,reloadFlight=null,reloading=false,updateTimer=null;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const editorOpen=()=>!!document.querySelector('dialog[open] form,.selection-modal-backdrop.open')||!!window.JJRequestWorkSaveGuard?.();
- function pending(){try{return !!(cloudSaveInFlight||cloudSaveQueued||window.JJTestWorkPay?.hasPendingEdits?.()||editorOpen()||cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState));}catch{return false;}}
+ function pending(){try{return !!(cloudSaveInFlight||cloudSaveQueued||window.JJTestWorkPay?.hasPendingEdits?.()||editorOpen()||cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState));}catch{return true;}}
  async function syncNow(){
   const button=document.getElementById('jj-save-refresh');
   const field=document.activeElement;if(['INPUT','TEXTAREA','SELECT'].includes(field?.tagName))field.blur();
   if(button){button.disabled=true;button.textContent='Syncing…';}
   try{
    if(window.JJTestWorkPay?.flushEdits&&!await JJTestWorkPay.flushEdits())return false;
-   if(typeof cloudClient==='undefined'||!cloudClient||!cloudLoadedForUser){toast('Your device copy is kept. Reconnect or sign in to sync across devices.');return false;}
-   saveState(false);clearTimeout(cloudSaveTimer);cloudRetryCount=0;
-   const operation=(async()=>{while(cloudSaveInFlight)await wait(50);await pushCloudState();})();
-   await Promise.race([operation,wait(12000)]);
+   if(typeof cloudClient==='undefined'||!cloudClient||cloudAccountChanged){toast('Sign in with your usual account to sync.');return false;}
+   if(!cloudLoadedForUser){
+    await window.JJSaveRecovery?.reconnect?.();
+    if(!cloudLoadedForUser){toast('Could not reconnect yet. Keep this page open.');return false;}
+   }
+   if(cloudEditorActive()){toast('Finish or close the open editor before syncing.');return false;}
+   // Join the current bounded request. A second click must not start a parallel
+   // operation or report completion while the first save is still waiting.
+   if(cloudSaveInFlight){
+    while(cloudSaveInFlight)await wait(75);
+    if(!cloudSaveQueued)return true;
+    if(cloudRetryCount>0)return false;
+   }
+   if(!cloudSaveQueued && cloudBaseState && cloudValuesEqual(sharedCloudState(state),cloudBaseState)){
+    if(cloudPollInFlight){while(cloudPollInFlight)await wait(75);return !cloudSaveQueued && !cloudSaveInFlight && document.getElementById('cloudStatus')?.textContent==='Live';}
+    setCloudStatus('Checking for updates…','saving');
+    return await pollCloudState();
+   }
+   saveState(false);
+   clearTimeout(cloudSaveTimer);
+   cloudRetryCount=0;
+   await pushCloudState();
    return !cloudSaveQueued&&!cloudSaveInFlight;
   }finally{if(button?.isConnected){button.disabled=false;button.textContent='Sync now';}}
  }
- function sync(){if(!syncing)syncing=syncNow().finally(()=>{syncing=null});return syncing;}
+ function sync(){
+  if(!syncing)syncing=syncNow().then(async ok=>{
+   if(ok)await window.JJTestWorkPay?.retryFailedRead?.();
+   return ok;
+  }).catch(error=>{console.warn('Manual sync failed',error);toast('Sync could not finish. Keep this page open and try again.');return false;}).finally(()=>{syncing=null});
+  return syncing;
+ }
  async function updateWhenIdle(){
   clearTimeout(updateTimer);
   if(editorOpen()||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||pending()){
-   if(!editorOpen()&&cloudSaveQueued&&!cloudSaveInFlight&&cloudLoadedForUser)queueCloudSave();
    updateTimer=setTimeout(()=>void reload(true),2000);return false;
   }
   if(!cloudLoadedForUser||!cloudBaseState)return false;
   if(window.JJLocalBackup&&!await JJLocalBackup.pending){updateTimer=setTimeout(()=>void reload(true),5000);return false;}
-  await window.JJSaveRecovery?.flush?.();reloading=true;location.reload();return true;
+  try{await window.JJSaveRecovery?.flush?.();}
+  catch(error){console.warn('App update deferred until the recovery backup is available',error);return false;}
+  // Another edit may have started while the device backup was writing.
+  if(!cloudLoadedForUser||pending()||cloudEditorActive()||window.JJSaveRecovery?.hasPending?.()){
+   updateTimer=setTimeout(()=>void reload(true),2000);return false;
+  }
+  reloading=true;location.reload();return true;
  }
  function reload(automatic=false){if(!automatic)return sync();if(!reloadFlight)reloadFlight=updateWhenIdle().finally(()=>{reloadFlight=null});return reloadFlight;}
  function mount(){const actions=document.querySelector('.operations-header .header-actions');if(!actions||document.getElementById('jj-save-refresh'))return;const b=document.createElement('button');b.id='jj-save-refresh';b.type='button';b.className='btn btn-light';b.textContent='Sync now';b.title='Changes save automatically; check for the latest changes';b.onclick=()=>void sync();actions.append(b);}
