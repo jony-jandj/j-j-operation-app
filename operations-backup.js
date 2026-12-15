@@ -53,6 +53,20 @@
    for(const id of ['previous',...daily].filter(id=>keys.includes(id))){
     const button=document.createElement('button');button.type='button';button.className='btn btn-light';button.style.cssText='display:block;width:100%;margin:8px 0';button.textContent=id==='previous'?'Download previous save':'Download '+id.slice(4);
     button.onclick=async()=>{button.disabled=true;try{const record=await JJLocalBackup.snapshot(id);if(!record)throw Error('This recovery copy is unavailable');download({app:'J&J device recovery',version:1,exportedAt:new Date().toISOString(),data:record.state},'JJ_Device_Recovery_'+id.replace(':','_')+'.json');}catch(e){alert(e.message)}finally{button.disabled=false}};dialog.append(button);
+    if(id.startsWith('day:')){
+     const restore=document.createElement('button');
+     restore.type='button';restore.className='btn btn-light';
+     restore.textContent='Review missing jobs · '+id.slice(4);
+     restore.onclick=async()=>{
+      try{
+       const record=await JJLocalBackup.snapshot(id);
+       if(!record?.state)throw Error('This backup is unavailable.');
+       dialog.close();
+       reviewMissingJobs(record.state,id.slice(4));
+      }catch(error){alert(error.message);}
+     };
+     dialog.append(restore);
+    }
    }
    for(const record of syncCopies){const b=document.createElement('button');b.type='button';b.className='btn btn-light';b.style.cssText='display:block;width:100%;margin:8px 0';b.textContent='Download automatic sync recovery · '+new Date(record.at).toLocaleString();b.onclick=()=>download(record,'JJ_Automatic_Sync_Recovery_'+record.id+'.json');dialog.append(b);}
    const close=document.createElement('button');close.type='button';close.className='btn btn-gold';close.textContent='Close';close.onclick=()=>dialog.close();dialog.append(close);dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();

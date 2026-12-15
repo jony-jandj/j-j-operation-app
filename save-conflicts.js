@@ -1,3 +1,56 @@
+(function () {
+  'use strict';
+  const blocked = (code, message) => {
+    const error = new Error(message);
+    error.code = code;
+    throw error;
+  };
+  function index(rows, code) {
+    if (!Array.isArray(rows)) blocked(code, 'Incomplete list. Save paused.');
+    const byId = new Map();
+    for (const item of rows) {
+      const id = String(item?.id ?? '');
+      if (!id.trim() || byId.has(id)) blocked(code, 'Missing or duplicate ID. Save paused.');
+      byId.set(id, item);
+    }
+    return byId;
+  }
+  function checkJobSave(latest, candidate, version) {
+    const before = index(latest?.projects, 'JJ001');
+    const after = index(candidate?.projects, 'JJ001');
+    if (!after.size) blocked('JJ001','The job list is empty. Save paused.');
+    for (const id of before.keys()) {
+      if (after.has(id)) continue;
+      const path = JSON.stringify(['projects',{id}]);
+      const marker = candidate.__jjAutoSync?.fields?.[path];
+      if (!version || marker?.confirmedVersion !== version || !marker.device || marker.hash !== '17429mr:9' ||
+          !(marker.at > (latest.__jjAutoSync?.fields?.[path]?.at || 0))) {
+        blocked('JJ001','A job is missing or changed after deletion was requested. Save paused.');
+      }
+    }
+    for (const [jobId, job] of after) {
+      for (const key of ['pos', 'selections', 'selectionGroups']) {
+        const existing = index(before.get(jobId)?.[key] ?? [], 'JJ002');
+        const proposed = index(job[key] ?? [], 'JJ002');
+        for (const id of existing.keys()) {
+          if (proposed.has(id)) continue;
+          const path = JSON.stringify(['projects', {id: jobId}, key, {id}]);
+          const previous = latest.__jjAutoSync?.fields?.[path];
+          const stamp = candidate.__jjAutoSync?.fields?.[path];
+          // Current save-conflicts.js fingerprint(undefined). Evidence of change,
+          // not authorization. Never use this as the only check for job deletion.
+          if (!stamp?.device || stamp.hash !== '17429mr:9' ||
+              !(Number(stamp.at) > Number(previous?.at ?? 0))) {
+            blocked('JJ002', 'A P.O., selection or group is unexpectedly missing. Save paused.');
+          }
+        }
+      }
+    }
+    return true;
+  }
+  window.JJCheckJobSave = checkJobSave;
+})();
+
 /* Automatic field-level synchronization. No save-approval workflow. */
 (()=>{'use strict';
  const META='__jjAutoSync',copy=v=>Array.isArray(v)?v.map(copy):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,copy(x)])):v,equal=(a,b)=>a===b||Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i]))||isObject(a)&&isObject(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k])),isObject=v=>v&&typeof v==='object'&&!Array.isArray(v),keyed=v=>Array.isArray(v)&&v.every(x=>isObject(x)&&x.id!=null);
@@ -69,6 +122,17 @@
   // Carry clocks for nonconflicting local edits too; each clock must match its value.
   for(const [k,v]of Object.entries(fields(local))){let path;try{path=JSON.parse(k)}catch{continue}if(v?.hash===fingerprint(valueAt(out,path))&&(!clocks[k]||compare(v,clocks[k])>0))clocks[k]=v;}
   if(isObject(out)&&Object.keys(clocks).length)out[META]={version:1,fields:bounded(clocks)};
+  // A stale device snapshot is never authority to remove a live record. Preserve
+  // the unsent copy separately and keep the server version in an unsafe recovery.
+  if(options.recovering && Array.isArray(r?.projects) && r.projects.length){
+   try{JJCheckJobSave(incoming,out);}
+   catch(error){
+    if(!['JJ001','JJ002'].includes(error.code))throw error;
+    retain([{path:[],local:l,kept:'remote'}],'Device copy would remove saved records');
+    setTimeout(()=>{if(typeof toast==='function')toast('Incomplete local data held in Recovery copies. Kept the live jobs.');},50);
+    return copy(incoming);
+   }
+  }
   if(conflicts.length)retain(conflicts,options.recovering?'Automatic startup recovery':'Automatic cross-device merge');return out;
  }
  function rebaseLedger(base,desired,latest){
@@ -82,6 +146,12 @@
  function repaint(fn){repaintPending=fn;clearTimeout(repaintTimer);const tryPaint=()=>{if(!repaintPending)return;if(typeof cloudEditorActive==='function'&&cloudEditorActive()){repaintTimer=setTimeout(tryPaint,500);return;}const run=repaintPending;repaintPending=null;run();};tryPaint();}
  window.JJAutomaticSync={capture,observe(value){observed=copy(data(value));},merge,rebaseLedger,repaint,flushRecovery:()=>archiveTask,async recoveryCopies(){try{const db=await recoveryDB();const stored=await new Promise((resolve,reject)=>{const r=db.transaction('copies').objectStore('copies').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return stored.sort((a,b)=>b.at-a.at)}catch{return copy(memory);}}};
  // Compatibility for earlier modules; saving never requires conflict approval.
- window.JJSaveConflicts={check:()=>true,hasPending:()=>false,find:()=>[],review:()=>{if(typeof toast==='function')toast('Changes sync automatically. Recovery copies are kept on this device.');}};
+ let paused='';
+ window.JJSaveConflicts={check:()=>true,hasPending:()=>!!paused,find:()=>[],
+  pause(message){paused=message||'An unexpected removal was blocked.';},
+  review(){
+   if(!paused)return;
+   if(confirm(paused+'\n\nYour edits have not synced. Export a copy of this device before reviewing the missing records?'))void window.JJOperationsBackup?.export();
+  }};
  document.getElementById('jj-review-save-conflicts')?.remove();document.getElementById('jj-save-conflict-dialog')?.remove();
 })();

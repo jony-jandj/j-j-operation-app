@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261214-sync-recovery';
+const CACHE_NAME = 'jj-live-20261215-restore-job';
 const APP_SHELL = [
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',

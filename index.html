@@ -4595,7 +4595,7 @@ body.topbar-collapsed .operations-app > .sidebar{top:0;min-height:100vh}
   <button onclick="retryCloudSave();closeTabletTools()">Save Now</button>
   <button onclick="closeTabletTools();JJSyncLatestJobs()">Sync latest jobs</button>
   <button onclick="exportAppBackup();closeTabletTools()">Export Backup</button>
-  <button onclick="openBackupImport();closeTabletTools()">Import Backup</button>
+  <button onclick="openBackupImport();closeTabletTools()">Restore missing job</button>
   <button onclick="openSelectionPhotoRecovery();closeTabletTools()">Restore selection photos</button>
   <button onclick="openAssistant();closeTabletTools()">J&J Assistant</button>
   <button onclick="cloudSignOut();closeTabletTools()">Sign Out</button>
@@ -4795,7 +4795,7 @@ body.topbar-collapsed .operations-app > .sidebar{top:0;min-height:100vh}
         </div>
         <button class="btn btn-light save-desktop desktop-action" onclick="saveState()">Save</button>
         <button class="btn btn-light desktop-action" onclick="exportAppBackup()">Export Backup</button>
-        <button class="btn btn-light desktop-action" onclick="openBackupImport()">Import Backup</button>
+        <button class="btn btn-light desktop-action" onclick="openBackupImport()">Restore missing job</button>
         <button class="btn btn-light desktop-action" onclick="openSelectionPhotoRecovery()">Restore selection photos</button>
         <input id="backupImportInput" type="file" accept=".json,application/json" style="display:none" onchange="importAppBackup(this)">
         <button class="btn btn-gold desktop-action" onclick="openAssistant()">J&J Assistant</button>
@@ -4808,7 +4808,7 @@ body.topbar-collapsed .operations-app > .sidebar{top:0;min-height:100vh}
       <button onclick="closeMobileTools();JJSyncLatestJobs()">Sync latest jobs</button>
       <button onclick="cloudSignOut();closeMobileTools()">Sign Out</button>
       <button onclick="exportAppBackup();closeMobileTools()">Export Backup</button>
-      <button onclick="openBackupImport();closeMobileTools()">Import Backup</button>
+      <button onclick="openBackupImport();closeMobileTools()">Restore missing job</button>
   <button onclick="openSelectionPhotoRecovery();closeMobileTools()">Restore selection photos</button>
       <button class="gold" onclick="openAssistant();closeMobileTools()">J&J Assistant</button>
     </div>
@@ -5772,7 +5772,14 @@ function confirmDeleteProject(id,event){
   const project=state.projects.find(p=>String(p.id)===String(id));
   if(!project) return;
 
+  if(!cloudLoadedForUser || !cloudLastRemoteVersion || cloudSaveQueued || cloudSaveInFlight || cloudAccountChanged || !navigator.onLine){
+    alert('Sync before deleting a job. You can use Close Job to archive it instead.');return;
+  }
   state.projects=state.projects.filter(p=>String(p.id)!==String(id));
+  // Only this explicit action authorizes a removal at this specific server revision.
+  window.JJAutomaticSync.capture(state,cloudBaseState);
+  const removal=state.__jjAutoSync?.fields?.[JSON.stringify(['projects',{id:String(id)}])];
+  if(removal)removal.confirmedVersion=cloudLastRemoteVersion;
 
   if(String(state.selectedProjectId)===String(id)){
     state.selectedProjectId=defaultProject().id;
@@ -6148,84 +6155,99 @@ function openBackupImport(){
   input.click();
 }
 
-function importAppBackup(input){
-  const file=input?.files?.[0];
-  if(!file) return;
-
-  if(!/\.json$/i.test(file.name||'')){
-    alert('Please unzip the recovery package first, then select the JJ_Operations_6_Jobs_Backup.json file.');
-    input.value='';
-    return;
-  }
-
-  const reader=new FileReader();
-
-  reader.onload=function(){
-    try{
-      const parsed=JSON.parse(reader.result);
-      if(parsed?.type==='jj-complete-operations')throw Error('This full backup includes payment and R.W. records. It needs a coordinated recovery; the job-only importer cannot safely restore it. Keep the file and contact your app administrator.');
-      const importedState=parsed && parsed.data ? parsed.data : parsed;
-
-      if(!importedState || !Array.isArray(importedState.projects)){
-        throw new Error('Invalid backup format');
-      }
-
-      const ok=confirm(
-        `Import this backup?\n\n` +
-        `Projects found: ${importedState.projects.length}\n` +
-        `This will replace the information currently saved in this browser.`
-      );
-
-      if(!ok){
-        input.value='';
-        return;
-      }
-
-      state=JSON.parse(JSON.stringify(importedState));
-
-      if(typeof ensureUserData==='function') ensureUserData();
-      if(typeof ensurePreconData==='function') ensurePreconData();
-      if(typeof ensureSelectionsData==='function') ensureSelectionsData();
-
-      if(!state.projects.some(project=>String(project.id)===String(state.selectedProjectId))){
-        state.selectedProjectId=defaultProject()?.id ?? null;
-      }
-
-      persistStateLocally();
-
-      if(typeof selectedPOIds!=='undefined') selectedPOIds.clear();
-      if(typeof selectedEstimateRows!=='undefined') selectedEstimateRows.clear();
-      if(typeof selectedEstimatePORows!=='undefined') selectedEstimatePORows.clear();
-      if(typeof bulkDeletePending!=='undefined') bulkDeletePending=false;
-      if(typeof estimateDeletePending!=='undefined') estimateDeletePending=false;
-      if(typeof deletePOIndex!=='undefined') deletePOIndex=null;
-      if(typeof openPOIds!=='undefined') openPOIds.clear();
-      if(typeof openPreconAccordion!=='undefined') openPreconAccordion=null;
-
-      renderAll();
-      buildNav();
-      go('dashboard');
-
-      // Keep the restored backup as the intended local change so the cloud
-      // merge cannot replace it with an older or incomplete project list.
-      saveState(false);
-      toast(`${state.projects.length} jobs restored from backup`);
-    }catch(err){
-      console.error(err);
-      alert(`The backup could not be imported.\n\n${err?.message||'Please select the JSON backup file and try again.'}`);
-    }finally{
-      input.value='';
-    }
-  };
-
-  reader.onerror=function(){
-    alert('The backup file could not be read.');
-    input.value='';
-  };
-
-  reader.readAsText(file);
+// Recovery is an append against a verified server version, never a whole-state import.
+function recoveryJobChoices(source, live) {
+  if(!Array.isArray(source?.projects) || !Array.isArray(live?.projects)) throw Error('Choose a J&J job backup.');
+  const same=(a,b)=>String(a.id)===String(b.id) || String(a.jobNo).trim().toUpperCase()===String(b.jobNo).trim().toUpperCase();
+  return source.projects.filter(p=>p && Number.isSafeInteger(p.id) && p.id>0 &&
+    typeof p.name==='string' && p.name.trim() && typeof p.jobNo==='string' && p.jobNo.trim() &&
+    Array.isArray(p.pos) && Array.isArray(p.estimate) && Array.isArray(p.selections) &&
+    !live.projects.some(q=>same(p,q)) && source.projects.filter(q=>q&&same(p,q)).length===1);
 }
-
+let jobRecoveryBusy=false;
+async function restoreMissingJob(project) {
+  if(jobRecoveryBusy)throw Error('Already checking a recovery.');
+  jobRecoveryBusy=true;
+  const actor=cloudLoadedForUser, version=cloudLastRemoteVersion, client=cloudClient;
+  const baseline=cloudBaseState;
+  const idle=()=>actor && client && version && navigator.onLine && actor===cloudLoadedForUser &&
+    client===cloudClient && !cloudAccountChanged && !cloudSaveInFlight && !cloudSaveQueued &&
+    !cloudApplying && !cloudPollInFlight && !cloudEditorActive() && !window.JJRequestWorkSaveGuard?.() &&
+    baseline===cloudBaseState && version===cloudLastRemoteVersion && cloudValuesEqual(sharedCloudState(state),baseline);
+  let locked=false, written=false;
+  try {
+    if(!idle())throw Error('Finish open edits and use Sync now before restoring a job.');
+    if(!recoveryJobChoices({projects:[project]},baseline).length)throw Error('A job already uses this number or ID. Nothing was replaced.');
+    const user=await cloudSaveUser();
+    if(user?.id!==actor || !idle())throw Error('The session or jobs changed. Sync and review the job again.');
+    // Keep the backup and don't block unrelated edits during the version check.
+    await JJLocalBackup.writeFull(state,{base:baseline});
+    if(!idle())throw Error('The jobs changed. Sync and review the job again.');
+    const next={...baseline,projects:[...baseline.projects,project]};
+    JJCheckJobSave(baseline,next);
+    cloudSaveInFlight=true; locked=true;
+    setCloudStatus('Restoring one job…','saving');
+    const stamp=new Date(Math.max(Date.now(),Date.parse(version)+1)).toISOString();
+    const receipt=await cloudStateRequest(client.from('app_state').update({state:next,updated_by:actor,updated_at:stamp})
+      .eq('org_id',CLOUD_ORG_ID).eq('updated_at',version).select('updated_at').maybeSingle(),'Save cloud data',60000);
+    if(receipt.error)throw receipt.error;
+    if(!receipt.data?.updated_at)throw Error('Another save arrived first. Use Sync now and review the job again.');
+    written=true;
+    const check=await cloudStateRequest(client.from('app_state').select('state,updated_at').eq('org_id',CLOUD_ORG_ID)
+      .eq('updated_at',receipt.data.updated_at).maybeSingle(),'Verify saved cloud data',60000);
+    if(check.error || !check.data || !cloudValuesEqual(sharedCloudState(check.data.state),next))
+      throw Error('The restored job needs verification. Use Sync now and check the job list before retrying.');
+    if(actor!==cloudLoadedForUser || client!==cloudClient || cloudAccountChanged || version!==cloudLastRemoteVersion ||
+      cloudSaveQueued || cloudEditorActive() || !cloudValuesEqual(sharedCloudState(state),baseline))
+      throw Error('Job saved. Finish your edits and use Sync now to load it.');
+    applySharedState(cloneCloudValue(next));
+    cloudBaseState=next;
+    cloudLastRemoteVersion=check.data.updated_at;
+    cloudLastRemoteAt=Date.parse(cloudLastRemoteVersion);
+    persistStateLocally();
+    renderAll();
+    setCloudStatus('Live','saved');
+    toast(project.jobNo+' restored and verified. Other jobs were kept.');
+    return true;
+  } catch(error) {
+    if(locked && actor===cloudLoadedForUser)setCloudStatus(written?'Job saved · sync to check':'Check jobs with Sync now','offline');
+    throw error;
+  } finally {
+    jobRecoveryBusy=false;
+    if(locked){cloudSaveInFlight=false;if(cloudSaveQueued && !cloudRetryCount)queueCloudSave();}
+  }
+}
+function reviewMissingJobs(source,label) {
+  const choices=recoveryJobChoices(source,state);
+  if(!choices.length)throw Error('No missing jobs with a unique ID and job number were found. Existing jobs are unchanged.');
+  const dialog=document.createElement('dialog');
+  dialog.setAttribute('aria-label','Restore a missing job');
+  dialog.style.cssText='max-width:480px;width:calc(100% - 32px);max-height:80vh;overflow:auto;padding:22px;border:1px solid #b59a62;border-radius:14px;background:#f8fafc;color:#14234a';
+  function line(tag,text){const el=document.createElement(tag);el.textContent=text;dialog.append(el);return el;}
+  line('h2','Restore a missing job');
+  line('p',label+' · Choose one job to add back. Existing jobs, payments and work requests stay as they are.');
+  for(const project of choices){
+    const button=line('button',project.jobNo+' · '+project.name);
+    button.type='button';button.className='btn btn-light';
+    button.style.cssText='display:block;width:100%;text-align:left;margin:12px 0;padding:12px;white-space:normal';
+    button.onclick=async()=>{
+      if(!confirm('Restore only '+project.jobNo+' · '+project.name+'?\n\n'+project.selections.length+' selection items and '+project.pos.length+' P.O.s. No other jobs will be replaced.'))return;
+      dialog.close();
+      try{await restoreMissingJob(project);}catch(e){alert(e.message+' Check the job list before trying again.');}
+    };
+  }
+  const close=line('button','Cancel');close.type='button';close.className='btn btn-light';close.onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
+}
+async function importAppBackup(input){
+  const file=input?.files?.[0];
+  if(!file)return;
+  input.value='';
+  try{
+    const parsed=JSON.parse(await file.text());
+    reviewMissingJobs(parsed?.data || parsed,file.name);
+  }catch(err){alert(err.message || 'Choose a J&J job backup.');}
+}
 
 const CLOUD_CONFIG_KEY='jj_supabase_config';
 const PASSWORD_RECOVERY_FLAG='jj_password_recovery_requested';
@@ -6402,8 +6424,8 @@ function setCloudStatus(label,kind='local'){
   if(!el) return;
   const needsReview=globalThis.JJSaveConflicts?.hasPending();
   if(cloudAccountChanged&&!needsReview){label='Sign-in changed · edits kept on this device';kind='offline';}
-  el.textContent=needsReview?'Review changes':label;
-  el.title=needsReview?'Changes from two devices need review before saving. Both versions are kept.':label;
+  el.textContent=needsReview?'Save paused · review':label;
+  el.title=needsReview?'This save would remove records. Click for recovery options.':label;
   el.className=`cloud-status ${needsReview?'offline':kind}`;
   if(needsReview){el.setAttribute('role','button');el.tabIndex=0;el.onclick=()=>globalThis.JJSaveConflicts.review();el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();globalThis.JJSaveConflicts.review();}};}
   else{el.removeAttribute('role');el.removeAttribute('tabindex');el.onclick=null;el.onkeydown=null;}
@@ -7078,6 +7100,7 @@ async function pushCloudState(){
         sharedState=mergeCloudValues(cloudBaseState,sharedState,latestShared,{remoteAt:latestAt});
         JJSelectionPhotos.recover(sharedState,photoSource);
         JJSelectionPhotos.recover(sharedState,latestShared);
+        JJCheckJobSave(latestShared,sharedState,latest.updated_at);
         applySharedState(sharedState);
         state.currentUser=USERS.some(u=>u.name===localUserName)?localUserName:'Jony';
         cloudBaseState=latestShared;
@@ -7092,6 +7115,7 @@ async function pushCloudState(){
     // Detach the request from mutable UI state. Only this exact snapshot is
     // acknowledged; approvals made while the request is pending stay dirty.
     const sentState=sharedCloudState(sharedState);
+    JJCheckJobSave(latestShared,sentState,latest.updated_at);
     const now=new Date(Math.max(Date.now(),(Date.parse(latest?.updated_at)||0)+1)).toISOString();
     const row={org_id:CLOUD_ORG_ID,state:sentState,updated_at:now,updated_by:user.id};
     let saved;
@@ -7135,6 +7159,12 @@ async function pushCloudState(){
   }catch(err){
     if(savingUser!==cloudLoadedForUser)return;
     console.error('Cloud save failed',err);
+    if(['JJ001','JJ002'].includes(err.code)){
+      cloudSaveQueued=true;cloudRetryCount=4;clearTimeout(cloudSaveTimer);cloudSaveTimer=null;
+      globalThis.JJSaveConflicts?.pause?.(err.message);
+      setCloudStatus('Save paused · review missing records','offline');
+      toast('Save paused. Use Recovery copies to keep your pending edits.');return;
+    }
     if(err.code==='JJ_SAVE_CONFLICT'){
       cloudRetryCount=4;cloudSaveQueued=true;clearTimeout(cloudSaveTimer);
       setCloudStatus('Review conflicting changes','offline');toast(err.message);return;
@@ -11119,7 +11149,7 @@ document.addEventListener('click',function(e){
 });
 </script>
 <script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261214-sync-recovery"></script>
-<script src="save-conflicts.js?v=20261208-automatic-sync"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
+<script src="save-conflicts.js?v=20261215-restore-job"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
 <script src="selection-editor-guard.js?v=20261126-editor-safety"></script><script src="selection-photo-recovery.js?v=20261201-selection-clarity"></script><script src="homeowner-photo-viewer.js?v=20261201-contractor-photo"></script></html>
 
 <script>
@@ -11148,4 +11178,4 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <script src="whole-number-controls.js?v=20261104"></script>
 <script src="save-before-refresh.js?v=20261214-sync-recovery"></script>
-<script src="operations-backup.js?v=20261208-automatic-sync"></script>
+<script src="operations-backup.js?v=20261215-restore-job"></script>
