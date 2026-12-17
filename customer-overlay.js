@@ -4,7 +4,7 @@
  const E=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  window.openHomeownerView=function(project=window.selectedProject()){
   if(!project)return;
-  window.homeownerActiveProject=project;
+  window.homeownerActiveProject={id:project.id};
   document.getElementById('homeownerOverlay')?.remove();
   const overlay=document.createElement('div');overlay.id='homeownerOverlay';overlay.className='homeowner-overlay';
   overlay.innerHTML=`<div class="homeowner-page" role="dialog" aria-modal="true" aria-label="Homeowner selections"><header class="homeowner-top"><div class="homeowner-brand">J&J Home Renovations</div><div class="homeowner-actions"><button type="button" data-close-customer>Back to app</button></div></header><main class="homeowner-body"><h2>${E(project.name)} · Selections</h2><p>Review products and pricing, and compare options.</p><p data-customer-message role="status"></p><div data-customer-items></div></main></div>`;
@@ -44,7 +44,7 @@
     const queue=await queues.get(scope),panel=JJBackgroundAdds.panel(host);panel.setQueue(queue);queue.subscribe(panel.onChange);return queue;
    })().catch(e=>{staffQueueTask=null;throw e;});return staffQueueTask;
   }
-  const view=window.JJCustomerView.mount(host,{getItems,getRules:()=>window.JJGroupRules?.getRules()||{},getGroups:()=>current()?.selectionGroups||[],
+  const view=window.JJCustomerView.mount(host,{getItems:()=>getItems().map(({notes,...visible})=>visible),getRules:()=>window.JJGroupRules?.getRules()||{},getGroups:()=>current()?.selectionGroups||[],
    favoriteAccess:typeof cloudClient!=='undefined'&&cloudClient?{client:cloudClient,args:{p_job:String(project.id)}}:null,
    async onGroupDone(key,update){
     try{const result=await cloudClient.rpc('jj_selection_rules',{p_job:String(project.id),p_group:key,p_done:true});if(result.error)throw result.error;await window.JJGroupRules.reload();update();}catch(e){message.textContent=e.message||'Could not save. Try again.';}

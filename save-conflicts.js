@@ -81,10 +81,32 @@
  const compare=(a,b)=>(a?.at||0)-(b?.at||0)||(a?.seq||0)-(b?.seq||0)||String(a?.device||'').localeCompare(String(b?.device||''));
  function fields(v){return isObject(v?.[META]?.fields)?v[META].fields:{};}
  function bounded(map){return Object.fromEntries(Object.entries(map).filter(([,v])=>v&&Number.isFinite(v.at)&&v.at>0).sort((a,b)=>compare(b[1],a[1])).slice(0,4096));}
+ function stamp(clocks,k,value){
+  const prior=clocks[k];
+  lastTime=Math.max(Date.now(),lastTime+1,(prior?.at||0)+1);
+  clocks[k]={at:lastTime,seq:++sequence,device,hash:fingerprint(value)};
+ }
+ // An earlier save may take its snapshot while the user is still typing.
+ // Timestamp just this field now. Do not walk all the jobs or their photos.
+ let noteClocks=null;
+ function captureSelectionNote(current,project){
+  const id=String(project.id),k=key(['projects',{id},'selectionJobNotes']);
+  const existing=fields(current);
+  if(existing!==noteClocks){
+   noteClocks={...existing};
+   current[META]={version:1,fields:noteClocks};
+  }
+  const added=!Object.hasOwn(noteClocks,k);
+  stamp(noteClocks,k,project.selectionJobNotes);
+  if(added&&Object.keys(noteClocks).length>4096)current[META].fields=noteClocks=bounded(noteClocks);
+  // Leave unrelated edits for capture(), without dating this note again at flush.
+  const previous=observed?.projects?.find(p=>String(p.id)===id);
+  if(previous)previous.selectionJobNotes=project.selectionJobNotes;
+ }
  function capture(current,baseline){
   if(!isObject(current))return;
   const before=observed||data(baseline)||data(current),list=changed(before,data(current)),clocks={...fields(current)};
-  for(const c of list){const k=key(c.path),prior=clocks[k];lastTime=Math.max(Date.now(),lastTime+1,(prior?.at||0)+1);clocks[k]={at:lastTime,seq:++sequence,device,hash:fingerprint(c.value)};}
+  for(const c of list)stamp(clocks,key(c.path),c.value);
   if(list.length)current[META]={version:1,fields:bounded(clocks)};
   observed=copy(data(current));
  }
@@ -144,7 +166,7 @@
   }return walk(base,desired,latest);
  }
  function repaint(fn){repaintPending=fn;clearTimeout(repaintTimer);const tryPaint=()=>{if(!repaintPending)return;if(typeof cloudEditorActive==='function'&&cloudEditorActive()){repaintTimer=setTimeout(tryPaint,500);return;}const run=repaintPending;repaintPending=null;run();};tryPaint();}
- window.JJAutomaticSync={capture,observe(value){observed=copy(data(value));},merge,rebaseLedger,repaint,flushRecovery:()=>archiveTask,async recoveryCopies(){try{const db=await recoveryDB();const stored=await new Promise((resolve,reject)=>{const r=db.transaction('copies').objectStore('copies').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return stored.sort((a,b)=>b.at-a.at)}catch{return copy(memory);}}};
+ window.JJAutomaticSync={capture,captureSelectionNote,observe(value){observed=copy(data(value));},merge,rebaseLedger,repaint,flushRecovery:()=>archiveTask,async recoveryCopies(){try{const db=await recoveryDB();const stored=await new Promise((resolve,reject)=>{const r=db.transaction('copies').objectStore('copies').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return stored.sort((a,b)=>b.at-a.at)}catch{return copy(memory);}}};
  // Compatibility for earlier modules; saving never requires conflict approval.
  let paused='';
  window.JJSaveConflicts={check:()=>true,hasPending:()=>!!paused,find:()=>[],

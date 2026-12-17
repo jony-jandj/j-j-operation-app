@@ -6438,6 +6438,7 @@ function closeCloudSetup(){ return; }
 async function saveCloudSetup(){ return; }
 
 async function cloudSignOut(){
+  flushSelectionJobNotes();
   cloudLoginUser=null;
   window.JJSaveRecovery?.cancelReconnect?.();
   clearTimeout(cloudSaveTimer);
@@ -7154,6 +7155,7 @@ async function pushCloudState(){
     cloudLastRemoteAt=Date.parse(saved.updated_at)||Date.parse(now);cloudLastRemoteVersion=saved.updated_at||now;
     cloudRetryCount=0;
     cloudSaveQueued=!cloudValuesEqual(sharedCloudState(state),sentState);
+    if(!cloudSaveQueued)cancelSelectionNotesCheckpoint();
     persistStateLocally();
     setCloudStatus(cloudSaveQueued?'Saving…':'Saved',cloudSaveQueued?'saving':'saved');
   }catch(err){
@@ -7188,7 +7190,23 @@ function retryCloudSave(){
  cloudRetryCount=0;saveState();
 }
 
+// One checkpoint covers every job. Changes are already in state by project ID.
+let selectionNotesIdleTimer=null,selectionNotesLimitTimer=null;
+function cancelSelectionNotesCheckpoint(){
+  if(selectionNotesIdleTimer===null)return;
+  clearTimeout(selectionNotesIdleTimer);
+  clearTimeout(selectionNotesLimitTimer);
+  selectionNotesIdleTimer=selectionNotesLimitTimer=null;
+}
+function flushSelectionJobNotes(){
+  if(selectionNotesIdleTimer!==null)saveState(false);
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushSelectionJobNotes();});
+window.addEventListener('pagehide',flushSelectionJobNotes);
+window.addEventListener('beforeunload',flushSelectionJobNotes);
+
 function saveState(show=true){
+  cancelSelectionNotesCheckpoint();
   window.JJAutomaticSync?.capture(state,cloudBaseState);
   persistStateLocally();
   queueCloudSave();
@@ -10212,7 +10230,16 @@ function updateSelectionJobNotes(input){
   const project=state.projects.find(p=>String(p.id)===input.dataset.projectId);
   if(!project || project.selectionJobNotes===input.value)return;
   project.selectionJobNotes=input.value;
-  saveState(false);
+  if(!window.JJAutomaticSync?.captureSelectionNote){saveState(false);return;}
+  JJAutomaticSync.captureSelectionNote(state,project);
+  // Pause polling immediately. Let the normal queue own cloud timing and retries.
+  cloudSaveQueued=true;
+  if(selectionNotesLimitTimer===null){
+    selectionNotesLimitTimer=setTimeout(flushSelectionJobNotes,5000);
+    if(!cloudRetryCount&&cloudLoadedForUser&&!cloudAccountChanged)setCloudStatus('Saving…','saving');
+  }
+  clearTimeout(selectionNotesIdleTimer);
+  selectionNotesIdleTimer=setTimeout(flushSelectionJobNotes,800);
 }
 
 function renderSelections(){
@@ -10252,7 +10279,7 @@ function renderSelections(){
       <div class="selection-heading-right">
         <div class="selection-job-notes">
           <label for="selectionJobNotes">Selection notes</label>
-          <textarea id="selectionJobNotes" data-project-id="${esc(String(project.id))}" rows="3" placeholder="Notes, reminders, and ordering details for this job…" oninput="updateSelectionJobNotes(this)" aria-describedby="selectionJobNotesHint">${esc(project.selectionJobNotes||'')}</textarea>
+          <textarea id="selectionJobNotes" data-project-id="${esc(String(project.id))}" rows="3" placeholder="Notes, reminders, and ordering details for this job…" oninput="updateSelectionJobNotes(this)" onblur="flushSelectionJobNotes()" aria-describedby="selectionJobNotesHint">${esc(project.selectionJobNotes||'')}</textarea>
           <small id="selectionJobNotesHint">Shared with your internal team · Saves automatically</small>
         </div>
         <div class="selection-heading-actions">
@@ -10306,6 +10333,7 @@ function renderSelections(){
     </div>
     <div id="selectionModalBackdrop" class="selection-modal-backdrop" onclick="if(event.target===this)closeSelectionEditor()"></div>
   </div>`;
+  window.JJItemNotes?.mount(root);
   if(notesFocus){const input=root.querySelector('#selectionJobNotes');input.focus({preventScroll:true});input.setSelectionRange(notesFocus.start,notesFocus.end);input.scrollTop=notesFocus.scroll;}
 }
 
@@ -10408,7 +10436,7 @@ function homeownerCard(item){
 
 function openHomeownerView(project=selectedProject()){
   if(!project) return;
-  window.homeownerActiveProject=project;
+  window.homeownerActiveProject={id:project.id};
   document.getElementById('homeownerOverlay')?.remove();
   const items=project.selections||[];
   const rooms=[...new Set(items.map(item=>item.room||'Unassigned'))];
@@ -10932,7 +10960,7 @@ function openSelectionEditor(index=null,prefillUrl=''){
         </div>
       </div>
       <div class="selection-field full"><label>Description</label><textarea id="selectionEditDescription" placeholder="Product description">${esc(item.description||'')}</textarea></div>
-      <div class="selection-field full"><label>Notes</label><textarea id="selectionEditNotes" placeholder="Compatibility, quantities, installation notes…">${esc(item.notes||'')}</textarea></div>
+      <div class="selection-field full"><label for="selectionEditNotes">Internal notes · Contractors only</label><textarea id="selectionEditNotes" placeholder="Compatibility, quantities, installation notes…">${esc(item.notes||'')}</textarea></div>
       <div class="selection-field full"><label>Item total</label><input id="selectionEditTotal" readonly></div>
     </div>
     <div class="selection-modal-foot">
@@ -11130,13 +11158,13 @@ if ('serviceWorker' in navigator) {
 </script>
 
 <!-- Selections / homeowner enhancements. This must load after the app script. -->
-<script src="./selections-metadata.js?v=20261214-sync-recovery"></script>
+<script src="./selections-metadata.js?v=20261217-selection-notes"></script>
 <script src="selection-budgets.js?v=20261101-allowance"></script><script src="selection-group-order.js?v=20261021-link-photo"></script>
-<script src="./customer-view.js?v=20261204-homeowner-speed"></script>
-<script src="./homeowner-add-queue.js?v=20261126-background-add"></script><script src="./customer-simple-add.js?v=20261126-background-add"></script><script src="./customer-overlay.js?v=20261126-background-add"></script>
+<script src="./customer-view.js?v=20261217-selection-notes"></script>
+<script src="./homeowner-add-queue.js?v=20261126-background-add"></script><script src="./customer-simple-add.js?v=20261126-background-add"></script><script src="./customer-overlay.js?v=20261217-selection-notes"></script>
 <script src="./qrcode.min.js"></script>
 <script src="mobile-print.js?v=20261204-mobile-ready"></script>
-<script src="selection-print.js?v=20261211-field-print"></script>
+<script src="selection-print.js?v=20261217-selection-notes"></script>
 <script src="po-work-preview.js?v=20261208-job-name"></script>
 
 <script>
@@ -11149,7 +11177,7 @@ document.addEventListener('click',function(e){
 });
 </script>
 <script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261214-sync-recovery"></script>
-<script src="save-conflicts.js?v=20261215-restore-job"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261207-copy-confirmation"></script></body>
+<script src="save-conflicts.js?v=20261217-selection-notes"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261217-selection-notes"></script></body>
 <script src="selection-editor-guard.js?v=20261126-editor-safety"></script><script src="selection-photo-recovery.js?v=20261201-selection-clarity"></script><script src="homeowner-photo-viewer.js?v=20261201-contractor-photo"></script></html>
 
 <script>
@@ -11174,8 +11202,9 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <script src="./request-work-push.js"></script>
 
+<script src="selection-notes.js?v=20261217-selection-notes"></script>
 <script src="staff-favorites.js?v=20261214-sync-recovery"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
 <script src="save-before-refresh.js?v=20261214-sync-recovery"></script>
-<script src="operations-backup.js?v=20261215-restore-job"></script>
+<script src="operations-backup.js?v=20261217-selection-notes"></script>

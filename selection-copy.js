@@ -3,7 +3,7 @@
 'use strict';
 const E=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=v=>v&&typeof v==='object'?JSON.parse(JSON.stringify(v)):v;
-const chosenFields=['title','vendor','category','room','quality','model','upc','identifiers','image','description','unitPrice','quantity','addTax','purchasedBy','leadTimeValue','leadTimeUnit','inStock','notes','url','additionalLinks','optionLabel','budget'];
+const chosenFields=['title','vendor','category','room','quality','model','upc','identifiers','image','description','unitPrice','quantity','addTax','purchasedBy','leadTimeValue','leadTimeUnit','inStock','url','additionalLinks','optionLabel','budget'];
 function stableCopyId(prefix,parts){return prefix+encodeURIComponent(JSON.stringify(parts));}
 // Older releases used numeric job IDs in copy keys. Accept both forms so a
 // repeat copy after syncing from another device still identifies the same item.

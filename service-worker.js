@@ -1,6 +1,7 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261215-restore-job';
+const CACHE_NAME = 'jj-live-20261217-selection-notes';
 const APP_SHELL = [
+ './selection-notes.js',
  './homeowner-cache.js',
  './selection-photo-recovery.js','./selection-clarity.css',
  './homeowner-add-queue.js','./selection-editor-guard.js','./homeowner-photo-viewer.js',

@@ -101,7 +101,7 @@
     const fillIfBlank=[
       'url','title','vendor','category','room','quality','model','image',
       'unitPrice','quantity','purchasedBy','optionGroupId','optionGroupTitle',
-      'optionLabel','description','notes','leadTimeValue','leadTimeUnit'
+      'optionLabel','description','leadTimeValue','leadTimeUnit'
     ];
 
     fillIfBlank.forEach(key=>{
