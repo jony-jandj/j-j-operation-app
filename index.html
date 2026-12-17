@@ -6439,6 +6439,7 @@ async function saveCloudSetup(){ return; }
 
 async function cloudSignOut(){
   flushSelectionJobNotes();
+  window.JJGroupNotes?.forget();
   cloudLoginUser=null;
   window.JJSaveRecovery?.cancelReconnect?.();
   clearTimeout(cloudSaveTimer);
@@ -10249,6 +10250,7 @@ function renderSelections(){
   if(!root) return;
   ensureSelectionsData();
   const project=selectedProject();
+  window.JJGroupNotes?.beforeRender(root);
   const activeNotes=root.querySelector('#selectionJobNotes');
   const notesFocus=activeNotes===document.activeElement && activeNotes.dataset.projectId===String(project.id)
     ? {start:activeNotes.selectionStart,end:activeNotes.selectionEnd,scroll:activeNotes.scrollTop} : null;
@@ -10333,7 +10335,7 @@ function renderSelections(){
     </div>
     <div id="selectionModalBackdrop" class="selection-modal-backdrop" onclick="if(event.target===this)closeSelectionEditor()"></div>
   </div>`;
-  window.JJItemNotes?.mount(root);
+  window.JJGroupNotes?.mount(root);
   if(notesFocus){const input=root.querySelector('#selectionJobNotes');input.focus({preventScroll:true});input.setSelectionRange(notesFocus.start,notesFocus.end);input.scrollTop=notesFocus.scroll;}
 }
 
@@ -10960,7 +10962,6 @@ function openSelectionEditor(index=null,prefillUrl=''){
         </div>
       </div>
       <div class="selection-field full"><label>Description</label><textarea id="selectionEditDescription" placeholder="Product description">${esc(item.description||'')}</textarea></div>
-      <div class="selection-field full"><label for="selectionEditNotes">Internal notes · Contractors only</label><textarea id="selectionEditNotes" placeholder="Compatibility, quantities, installation notes…">${esc(item.notes||'')}</textarea></div>
       <div class="selection-field full"><label>Item total</label><input id="selectionEditTotal" readonly></div>
     </div>
     <div class="selection-modal-foot">
@@ -11033,11 +11034,11 @@ function saveSelectionEditor(){
     status,
     leadTimeValue:Math.max(1,Number(document.getElementById('selectionEditLeadValue')?.value||1)),
     leadTimeUnit:document.getElementById('selectionEditLeadUnit')?.value||'Day(s)',
-    description:document.getElementById('selectionEditDescription')?.value.trim()||'',
-    notes:document.getElementById('selectionEditNotes')?.value.trim()||''
+    description:document.getElementById('selectionEditDescription')?.value.trim()||''
   };
   const project=selectedProject();
   const previous=selectionEditIndex===null?null:project.selections[selectionEditIndex];
+  if(previous && Object.hasOwn(previous,'notes'))item.notes=previous.notes;
   if(previous?.image&&!item.image)item.imageRemovedAt=new Date().toISOString();
   else if(!item.image&&previous?.imageRemovedAt)item.imageRemovedAt=previous.imageRemovedAt;
   if(selectionEditIndex===null) project.selections.push(item);
@@ -11159,12 +11160,12 @@ if ('serviceWorker' in navigator) {
 
 <!-- Selections / homeowner enhancements. This must load after the app script. -->
 <script src="./selections-metadata.js?v=20261217-selection-notes"></script>
-<script src="selection-budgets.js?v=20261101-allowance"></script><script src="selection-group-order.js?v=20261021-link-photo"></script>
-<script src="./customer-view.js?v=20261217-selection-notes"></script>
+<script src="selection-budgets.js?v=20261217-group-notes"></script><script src="selection-group-order.js?v=20261021-link-photo"></script>
+<script src="./customer-view.js?v=20261217-group-notes"></script>
 <script src="./homeowner-add-queue.js?v=20261126-background-add"></script><script src="./customer-simple-add.js?v=20261126-background-add"></script><script src="./customer-overlay.js?v=20261217-selection-notes"></script>
 <script src="./qrcode.min.js"></script>
 <script src="mobile-print.js?v=20261204-mobile-ready"></script>
-<script src="selection-print.js?v=20261217-selection-notes"></script>
+<script src="selection-print.js?v=20261217-group-notes"></script>
 <script src="po-work-preview.js?v=20261208-job-name"></script>
 
 <script>
@@ -11202,9 +11203,9 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <script src="./request-work-push.js"></script>
 
-<script src="selection-notes.js?v=20261217-selection-notes"></script>
+<script src="selection-notes.js?v=20261217-group-notes"></script>
 <script src="staff-favorites.js?v=20261214-sync-recovery"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
-<script src="save-before-refresh.js?v=20261214-sync-recovery"></script>
-<script src="operations-backup.js?v=20261217-selection-notes"></script>
+<script src="save-before-refresh.js?v=20261217-group-notes"></script>
+<script src="operations-backup.js?v=20261217-group-notes"></script>

@@ -159,9 +159,10 @@ async function refresh(silent=false,afterWrite=false){
  }
  // Avoid replacing the buttons under the homeowner's finger on unchanged polling.
  if(!silent||!hadData||!result.unchanged||beforeRules!==JSON.stringify(portalRules)||hadRules!==portalRulesReady)render();
+ else window.JJGroupNotes?.poll(document.querySelector('[data-customer-items]'));
  void choiceQueue.kick();paintChoiceSummary();
  return true;
- }catch(e){if(epoch!==readEpoch)return false;portalLoadFailed=true;if(/link unavailable|invalid.*link|link.*expired|revoked/i.test(e.message||'')){portalFresh=false;portalLoaded=false;window.JJItemNotes?.forget();items=[];selectionGroups=[];void window.JJHomeownerCache?.forget(token);}$('refresh').hidden=false;if(!silent||!hadData)msg.textContent=portalLoaded&&!portalFresh?'Showing previously loaded selections. Connect and tap Refresh selections to check the latest choices.':'Could not load the latest selections. Tap Refresh selections to try again.';return false;}
+ }catch(e){if(epoch!==readEpoch)return false;portalLoadFailed=true;if(/link unavailable|invalid.*link|link.*expired|revoked/i.test(e.message||'')){portalFresh=false;portalLoaded=false;window.JJGroupNotes?.forget();items=[];selectionGroups=[];void window.JJHomeownerCache?.forget(token);}$('refresh').hidden=false;if(!silent||!hadData)msg.textContent=portalLoaded&&!portalFresh?'Showing previously loaded selections. Connect and tap Refresh selections to check the latest choices.':'Could not load the latest selections. Tap Refresh selections to try again.';return false;}
  finally{if(epoch===readEpoch){reading=false;readTask=null;if(!portalLoaded)render();}}
  })();return readTask;
 }

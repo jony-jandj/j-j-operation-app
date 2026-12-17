@@ -1,278 +1,336 @@
-/* Item notes. Only the current homeowner link can write the shared text.
-   The existing staff item.notes stays in the staff save/backup path. */
+/* One comment per selection group. Only the homeowner writes the shared
+   comment. Contractor text stays in the staff job and its existing sync. */
 (() => {
   'use strict';
   const guest = /homeowner\.html$/i.test(location.pathname);
   const section = document.getElementById('selections');
-  const scope = root => {
+  const roots = () => [section,document.querySelector('[data-customer-items]')].filter(Boolean);
+  const sessions = new Map(), focus = new WeakMap(), panels = new WeakMap();
+  function context(root) {
     if (guest) {
-      if (!portalFresh || !client || !token || new URLSearchParams(location.hash.slice(1)).get('key') !== token) return;
-      return {key: 'home', list: items, args: {p_token: token}};
+      if (!portalFresh || !client || !token || new URLSearchParams(location.hash.slice(1)).get('key')!==token) return;
+      return {key:'home', args:{p_token:token}, list:items};
     }
     if (window.JJGuestMode || !cloudLoadedForUser || !cloudClient || cloudAccountChanged) return;
-    const preview = root !== section;
-    const project = preview ? state.projects.find(p=>String(p.id)===String(window.homeownerActiveProject?.id)) : selectedProject();
-    if (project?.id == null) return;
-    return {
-      key: JSON.stringify([cloudLoadedForUser,project.id,project.jobNo]),
-      list: project.selections || [], args: {p_job: String(project.id)}
-    };
-  };
-  const product = (context,id) => context?.list.find(i=>String(i.id)===id);
-  async function request(args,background=false) {
-    const name='jj_selection_notes';
+    const staff=root===section;
+    const project=staff?selectedProject():state.projects.find(p=>String(p.id)===String(window.homeownerActiveProject?.id));
+    if (project?.id==null) return;
+    return {key:JSON.stringify([cloudLoadedForUser,project.id,project.jobNo]), staff, project:staff?project:null,
+      args:{p_job:String(project.id)},list:project.selections||[]};
+  }
+  function session(key) {
+    if (!sessions.has(key)) sessions.set(key,{key, drafts:new Map(), shared:new Map(), time:0, reads:0});
+    return sessions.get(key);
+  }
+  function pending() {return [...sessions.values()].some(s=>s.drafts.size);}
+  function forget() {
+    sessions.clear();
+    for(const root of roots())root.querySelectorAll('[data-group-notes]').forEach(e=>e.remove());
+  }
+  async function request(args) {
+    const name='jj_selection_group_notes';
     const {data,error}=guest
-      ? await JJPortalRead.request(client,name,args,18000,background)
-      : await cloudStateRequest(cloudClient.rpc(name,args),'Read homeowner notes',18000);
-    if (error) throw error;
-    if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Missing note response');
-    for (const record of Object.values(data)) {
-      if (typeof record?.note!=='string' || !Number.isInteger(record.revision)) throw Error('Incomplete note');
+      ? await JJPortalRead.request(client,name,args,18000)
+      : await cloudStateRequest(cloudClient.rpc(name,args),'Load customer group notes',18000);
+    if(error)throw error;
+    if(!data || typeof data!=='object' || Array.isArray(data))throw Error('Missing notes');
+    for(const v of Object.values(data)){
+      if(typeof v?.note!=='string'||!Number.isInteger(v.revision))throw Error('Incomplete note');
     }
     return data;
   }
-
-  // One read for the whole job, irrespective of the number of cards. No notes
-  // in the homeowner product cache, DOM attributes, analytics or local storage.
-  let cache, pending, generation=0, closeActive;
-  function forget() {
-    ++generation;
-    cache=pending=null;
-    closeActive?.();
-    repaint();
+  function lost(error) {
+    if(!guest||!/link unavailable|invalid.*link|link.*expired|revoked/i.test(error?.message||''))return false;
+    forget();
+    void refresh();
+    return true;
   }
-  const roots=()=>[section,document.querySelector('[data-customer-items]')].filter(Boolean);
-  function paint(root,ctx) {
-    const staff=!guest && root===section;
-    const internal=new Set(staff ? ctx?.list.filter(i=>i.notes?.trim?.()).map(i=>String(i.id)) : []);
-    root.querySelectorAll('[data-item-notes]').forEach(button=>{
-      const id=button.dataset.itemNotes;
-      const shared=!!(ctx && cache?.key===ctx.key && cache.values[id]?.note);
-      const privateNote=internal.has(id);
-      const label=shared ? (privateNote?'Homeowner and internal notes':'Homeowner note') : privateNote?'Internal note':'Notes';
-      button.disabled=!ctx;
-      button.title=ctx ? label : 'Waiting for current selections';
-      button.setAttribute('aria-label',label+' for '+button.closest('article').querySelector('h2,h3').textContent);
-      button.toggleAttribute('data-written',shared || privateNote);
-    });
-  }
-  function repaint() { for (const r of roots()) paint(r,scope(r)); }
-  async function refresh(root) {
-    if (!root.isConnected || document.hidden || (root===section && !root.matches('.active'))) return;
-    const ctx=scope(root);
-    if (!ctx || !ctx.list.length || !root.querySelector('[data-item-notes]')) return;
-    if (pending===ctx.key || (cache?.key===ctx.key && Date.now()-cache.time<30000)) return;
-    const version=++generation;
-    pending=ctx.key;
+  async function readAll(s,ctx,force=false) {
+    if(s.loading || (!force&&Date.now()-s.time<30000))return;
+    s.loading=true;
+    const seq=++s.reads;
     try {
-      const values=await request(ctx.args,true);
-      if (generation!==version || !root.isConnected || scope(root)?.key!==ctx.key) return;
-      cache={key:ctx.key,time:Date.now(),values};
-      repaint();
-    } catch {
-      // Badges are optional. Opening a note always checks it directly.
-      if (generation===version) { cache=null; repaint(); }
-    } finally { if (version===generation) pending=null; }
+      const data=await request(ctx.args);
+      if(seq!==s.reads || sessions.get(s.key)!==s)return;
+      s.shared=new Map(Object.entries(data));
+      s.ready=true;
+      s.failed=false;
+    } catch(error) {
+      if(seq!==s.reads || sessions.get(s.key)!==s || lost(error))return;
+      s.failed=true;
+    } finally {
+      s.loading=false;
+      s.time=Date.now();
+      if(sessions.get(s.key)===s) repaint(s);
+    }
   }
-  function mount(root) {
-    if (!root?.isConnected || window.JJGuestMode) return;
-    const staff=root===section;
-    root.querySelectorAll(staff?'.selection-card-meta':'.jj830-catline').forEach(line=>{
-      if (line.querySelector('[data-item-notes]')) return;
-      const card=line.closest('article');
-      const id=staff?card?.dataset.staffSelection:card?.querySelector('[data-item-id]')?.dataset.itemId;
-      if (!id) return;
-      const button=document.createElement('button');
-      button.type='button';
-      button.dataset.itemNotes=id;
-      button.setAttribute('aria-haspopup','dialog');
-      button.innerHTML='<svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/><path d="M6 7h8m-8 4h5"/></svg>Notes';
-      button.onclick=e=>{ e.stopPropagation(); openNote(root,id,card); };
-      line.classList.add('jj-note-row');
-      line.append(button);
-    });
-    paint(root,scope(root));
-    void refresh(root);
+  const safeKey=id=>Object.hasOwn(Object.prototype,id)||['__jjAutoSync','currentUser','selectedProjectId'].includes(id)||id.startsWith('group:')
+    ? 'group:'+id : id;
+  const itemGroup=i=>String(i.optionGroupId||'ungrouped');
+  function internal(project,id) {
+    const notes=project.selectionGroupNotes||{}, key=safeKey(id);
+    if(Object.hasOwn(notes,key))return notes[key];
+    // Show pre-existing item notes together until the team edits or clears the
+    // group. Retain the original item fields in backups without modifying jobs.
+    return (project.selections||[]).filter(i=>itemGroup(i)===id&&i.notes?.trim?.())
+      .map(i=>(i.title||'Selection')+' — '+i.notes.trim()).join('\n');
   }
-  function openNote(root,id,card) {
-    if (document.getElementById('jjItemNotes')) return;
-    const ctx=scope(root), staff=!guest && root===section, preview=!staff && !guest;
-    if (!ctx) return;
-    const current=()=>{
-      if (!ctx || !root.isConnected) return;
-      const now=scope(root);
-      if (now?.key===ctx.key) return product(now,id);
+  function exists(project,id) {
+    return (project.selectionGroups||[]).some(g=>String(g?.id)===id) ||
+      (project.selections||[]).some(i=>itemGroup(i)===id);
+  }
+  function size(field) {
+    if(!field||CSS.supports('field-sizing','content'))return;
+    field.style.height='auto';
+    field.style.height=field.scrollHeight+2+'px';
+  }
+  const blank={note:'',revision:0};
+  function repaint(s) {
+    for(const root of roots()){
+      const ctx=context(root);
+      if(ctx?.key!==s.key)continue;
+      root.querySelectorAll('[data-group-notes]').forEach(el=>panels.get(el)?.paint(ctx));
+    }
+  }
+  function build(root,ctx,id,s,name) {
+    const staff=ctx.staff, preview=!staff&&!guest;
+    const el=document.createElement('div');
+    el.dataset.groupNotes=id;
+    el.className='jj-gn'+(staff?' jj-gn-staff':'');
+    const comment='<svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/><path d="M6 7h8m-8 4h5"/></svg>';
+    const lock='<svg aria-hidden="true" viewBox="0 0 20 20"><rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6 8V6a4 4 0 0 1 8 0v2M10 12v2"/></svg>';
+    const title=staff?'Customer note':preview?'Homeowner note':'Your note';
+    const caption=id==='ungrouped'&&!staff?title+' · Ungrouped selections':title;
+    el.innerHTML='<div class="jj-gn-col"><div class="jj-gn-label">'+comment+caption+
+      (guest?'<span>Shared with J&amp;J</span><span data-note-saved role="status"></span>':'')+'</div>'+
+      (guest?'<textarea data-home-note maxlength="2000" rows="1" disabled placeholder="Leave a note for J&amp;J…"></textarea>':
+        '<div data-home-text></div>')+
+      '<button type="button" data-note-reload hidden>Retry loading notes</button></div>'+
+      (staff?'<div class="jj-gn-col"><div class="jj-gn-label">'+lock+'Contractor note <span>Private</span></div>'+
+        '<textarea data-internal-note rows="1" placeholder="Add a private team note…"></textarea></div>':'')+
+      (preview?'':'<div data-note-actions hidden><div role="status" data-note-status></div>'+
+        '<button type="button" data-note-cancel>Cancel</button><button type="button" data-note-save>Save note</button></div>');
+    const find=q=>el.querySelector(q);
+    const field=find('textarea'), output=find('[data-home-text]'), retry=find('[data-note-reload]');
+    const save=find('[data-note-save]'), cancel=find('[data-note-cancel]'), status=find('[data-note-status]');
+    let base='', revision=0;
+    function current(){
+      const next=context(root);
+      return next?.key===s.key&&sessions.get(s.key)===s ? next : null;
+    }
+    function actions(d) {
+      if(!save)return;
+      find('[data-note-actions]').hidden=!d;
+      status.textContent=d?.message||'';
+      save.textContent=d?.writing?'Saving…':d?.conflict?'Save my version':d?.message?'Retry save':'Save note';
+      save.disabled=cancel.disabled=!!d?.writing;
+    }
+    function paint(next) {
+      if(next.key!==s.key)return;
+      const record=s.shared.get(id)||blank, d=s.drafts.get(id);
+      retry.hidden=!s.failed;
+      if(output){
+        const text=s.ready?(record.note||(staff?'No customer note yet':'No note yet')):s.failed?'Couldn’t load this note.':'Loading…';
+        if(output.textContent!==text)output.textContent=text;
+        output.classList.toggle('jj-gn-empty',!record.note);
+      }
+      if(!field)return;
+      if(staff)base=internal(next.project,id);
+      else {
+        base=record.note;
+        revision=record.revision;
+        field.placeholder=s.ready?'Leave a note for J&J…':s.failed?'Couldn’t load your note':'Loading your note…';
+      }
+      field.disabled=!!d?.writing||guest&&!s.ready;
+      if(field.value!==(d?.value??base))field.value=d?.value??base;
+      size(field);
+      actions(d);
+    }
+    retry.onclick=()=>{const next=current();if(next)void readAll(s,next,true);};
+    const panel={session:s,paint};
+    panels.set(el,panel);
+    if(!field)return el;
+    field.setAttribute('aria-label',(staff?'Private contractor note':title)+' for '+name);
+    field.oninput=()=>{
+      const d=s.drafts.get(id)||{base,revision};
+      if(d.writing)return;
+      if(guest)find('[data-note-saved]').textContent='';
+      d.value=field.value;
+      if(!d.conflict)d.message='';
+      if(d.value===base&&!d.conflict)s.drafts.delete(id);
+      else s.drafts.set(id,d);
+      actions(s.drafts.get(id));
+      size(field);
     };
-    const dialog=document.createElement('dialog');
-    dialog.id='jjItemNotes';
-    dialog.setAttribute('aria-labelledby','jjNoteTitle');
-    const theme=root.closest('[data-customer-theme]')?.dataset.customerTheme || document.documentElement.dataset.previewTheme;
-    dialog.classList.toggle('night',theme==='night');
-    dialog.innerHTML=`<form>
-      <strong id="jjNoteTitle"></strong>
-      <div class="jj-note-product"></div>
-      ${guest?'<label for="jjNoteInput">Shared with your contractor</label><textarea id="jjNoteInput" data-home-note maxlength="2000" rows="4" placeholder="Add color, finish or installation details…" disabled></textarea>':'<div class="jj-note-label">Homeowner note</div><div data-home-text></div>'}
-      <div data-note-read role="status"></div><button type="button" data-note-reload hidden>Retry loading</button>
-      ${staff?'<label for="jjNoteInput"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="7" width="10" height="8" rx="2"/><path d="M5 7V4a3 3 0 0 1 6 0v3"/></svg>Internal note · Contractors only</label><textarea id="jjNoteInput" data-internal-note rows="4" placeholder="Add a private team note…"></textarea>':''}
-      <div data-note-alert role="alert"></div>
-      <div class="jj-note-actions"><button type="button" data-note-cancel>${preview?'Close':'Cancel'}</button>
-      ${preview?'':'<button type="submit" data-note-save disabled>Save note</button>'}</div></form>`;
-    const el=s=>dialog.querySelector(s), input=el('textarea'), save=el('[data-note-save]'), cancel=el('[data-note-cancel]');
-    const output=el('[data-home-text]'), message=el('[data-note-read]'), alert=el('[data-note-alert]'), retry=el('[data-note-reload]');
-    el('strong').textContent=guest?'Your note':'Selection notes';
-    el('.jj-note-product').textContent=card.querySelector('h2,h3').textContent;
-    let original='', revision, writing=false, conflict=false;
-    if (staff) {
-      original=String(current()?.notes || '');
-      input.value=original;
-      input.disabled=save.disabled=!current();
-    }
-    const dirty=()=>input && input.value!==original;
-    function unload(e) { if (dirty() || writing) { e.preventDefault(); e.returnValue=''; } }
-    function close() {
-      closeActive=null;
-      window.removeEventListener('beforeunload',unload);
-      dialog.close();
-      dialog.remove();
-    }
-    closeActive=close;
-    cancel.onclick=()=>{ if (!writing && (!dirty() || confirm('Discard your unsaved note?'))) close(); };
-    dialog.oncancel=e=>{e.preventDefault();cancel.click();};
-    window.addEventListener('beforeunload',unload);
-    document.body.append(dialog);
-    dialog.showModal();
-
-    function remember(record) {
-      if (cache?.key===ctx.key) {
-        cache.values[id]=record;
-        repaint();
-      } else if (record.note) {
-        card.querySelector('[data-item-notes]')?.setAttribute('data-written','');
-      }
-    }
-    async function load() {
-      retry.hidden=true;
-      message.textContent='Loading homeowner note…';
-      try {
-        if (!current()) throw Error('Unavailable');
-        const record=(await request({...ctx.args,p_item:id}))[id];
-        if (!dialog.open) return;
-        if (!record || !current()) throw Error('Unavailable');
-        remember(record);
-        message.textContent='';
-        if (guest) {
-          revision=record.revision;
-          original=record.note;
-          if (!conflict) input.value=original;
-          else {
-            message.textContent='Someone else updated this note. Review their version below before replacing it.\n\n'+(original || '(Note cleared)');
-            save.textContent='Save my version';
-          }
-          input.disabled=save.disabled=false;
-          if (!conflict) input.focus();
-        } else output.textContent=record.note || 'No note yet.';
-      } catch {
-        if (!dialog.open) return;
-        message.textContent=current()?'Couldn’t load the homeowner note. Check your connection and try again.':'This selection is unavailable. Refresh the selections and check your access.';
-        retry.hidden=false;
-      }
-    }
-    retry.onclick=load;
-    el('form').onsubmit=async event=>{
-      event.preventDefault();
-      if (!save || save.disabled || writing) return;
-      const item=current();
-      if (!item) { alert.textContent='This selection or sign-in changed. Copy your text before closing.'; return; }
-      if (!dirty()) {close();return;}
-      if (staff) {
-        if (String(item.notes || '')!==original) {
-          alert.textContent='The internal note changed. Copy your text and reopen to review the latest version.';
-          return;
-        }
-        item.notes=input.value;
-        saveState(false);
-        close();
-        repaint();
+    cancel.onclick=()=>{
+      if(s.drafts.get(id)?.writing)return;
+      s.drafts.delete(id);
+      repaint(s);
+    };
+    save.onclick=async()=>{
+      const d=s.drafts.get(id), next=current();
+      if(!d||d.writing)return;
+      if(!next || (staff&&!exists(next.project,id))) {
+        status.textContent='This group or your access changed. Copy your note before refreshing.';
         return;
       }
-      if (revision==null) return;
-      writing=true;
-      cancel.disabled=save.disabled=input.disabled=true;
-      save.textContent='Saving…';
-      alert.textContent='';
-      const note=input.value.trim();
+      const conflict=record=>{
+        d.base=record.note;
+        d.revision=record.revision;
+        d.conflict=true;
+        d.message='Another edit was saved. Review it before replacing it.\n'+(record.note||'(Note cleared)');
+      };
+      d.writing=true;
+      d.message='';
+      d.conflict=false;
+      paint(next);
       try {
-        const result=await request({...ctx.args,p_item:id,p_expected:revision,p_note:note});
-        if (!dialog.open) return;
-        if (result[id]?.note!==note || !current()) throw Error('Unconfirmed note');
-        // A list read started before the save must not replace the new badge.
-        ++generation;
-        pending=null;
-        if (cache?.key!==ctx.key) cache={key:ctx.key,values:Object.create(null),time:0};
-        remember(result[id]);
-        close();
-        void refresh(root);
-      } catch(error) {
-        if (!dialog.open) return;
-        cancel.disabled=input.disabled=false;
-        writing=false;
-        if (error.message==='Note changed') {
-          conflict=true;
-          save.textContent='Review changes';
-          await load();
+        if(staff) {
+          const project=next.project;
+          const text=internal(project,id);
+          if(d.base!==text&&d.value!==text){conflict({note:text});return;}
+          project.selectionGroupNotes={...project.selectionGroupNotes,[safeKey(id)]:d.value.trim()};
+          saveState(false);
         } else {
-          alert.textContent='Couldn’t confirm the save. Your text is still here. Check your connection and retry.';
-          save.disabled=false;
-          save.textContent='Retry save';
+          const args={...next.args,p_group:id}, note=d.value.trim();
+          let record;
+          try {
+            record=(await request({...args,p_note:note,p_expected:d.revision}))[id];
+            if(record?.note!==note)throw Error('Unconfirmed note');
+          } catch(error) {
+            if(!/Note changed/i.test(error?.message||''))throw error;
+            record=(await request(args))[id];
+            if(!record)throw Error('Missing note');
+            if(record.note!==note)conflict(record);
+          }
+          if(!current())return;
+          ++s.reads;
+          s.shared.set(id,record);
+          if(d.conflict)return;
+          for(const panel of root.querySelectorAll('[data-group-notes]')){
+            if(panel.dataset.groupNotes===id)panel.querySelector('[data-note-saved]').textContent='✓ Saved';
+          }
         }
+        s.drafts.delete(id);
+      } catch(error) {
+        if(!lost(error))d.message='Couldn’t save. Your draft is still here.';
+      } finally {
+        d.writing=false;
+        if(sessions.get(s.key)===s)repaint(s);
       }
     };
-    if (staff && current()) input.focus();
-    void load();
+    return el;
   }
-
-  const css=document.createElement('style');
-  css.textContent=`
-  .jj-note-row{display:flex!important;gap:6px;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
-  html body .jj-note-row button[data-item-notes]{display:inline-flex!important;align-items:center;gap:5px;flex:none;width:auto!important;min-height:26px!important;padding:4px 8px!important;font:650 12px/1.25 system-ui!important;letter-spacing:0!important;text-transform:none!important;border:1px solid #b4c1cd!important;border-radius:14px!important;box-shadow:none!important;color:#30425b!important;background:#f4f7fa!important;cursor:pointer;touch-action:manipulation}
-  html body .jj-note-row button[data-written]::after{content:"";width:7px;height:7px;border-radius:50%;background:#99630b}
-  html body .jj-note-row button[data-item-notes]:hover{box-shadow:0 0 0 1px #bc994f!important}
-  #jjItemNotes{--panel:#fff;--ink:#142846;--detail:#455871;--field:#f5f7fa;--rule:#beccda;--bad:#942418;box-sizing:border-box;width:min(440px,94vw);max-width:94vw;max-height:90dvh;overflow:auto;padding:20px!important;border-radius:16px!important;margin:auto;box-shadow:0 14px 48px #0003;overflow-wrap:anywhere}
-  #jjItemNotes.night{--panel:#172f47;--ink:#f4f8fc;--detail:#c5d8e9;--field:#10243a;--rule:#65829e;--bad:#ffb8aa}
-  #jjItemNotes::backdrop{background:#071626aa}
-  #jjItemNotes form{margin:0;display:flex;flex-direction:column;gap:10px}
-  #jjItemNotes strong{font:750 21px/1.2 system-ui}
-  #jjItemNotes .jj-note-product{font:500 14px/1.4 system-ui;color:var(--detail)!important;max-height:4.2em;overflow:auto}
-  #jjItemNotes :is(label,.jj-note-label){display:flex;gap:5px;align-items:center;font:700 14px/1.4 system-ui!important;margin:5px 0 -3px;text-transform:none!important;letter-spacing:0!important}
-  #jjItemNotes [data-home-text],#jjItemNotes [data-note-read],#jjItemNotes [data-note-alert]{font:400 15px/1.45 system-ui;white-space:pre-wrap;max-height:25vh;overflow:auto}
-  #jjItemNotes [data-home-text]{padding:10px 12px;background:var(--field)!important;border-radius:9px}
-  #jjItemNotes [data-note-alert]{color:var(--bad)!important}
-  #jjItemNotes textarea{display:block;box-sizing:border-box;resize:vertical;min-height:100px!important;max-height:40vh;width:100%!important;border-radius:9px!important;padding:10px 12px!important;font:400 16px/1.45 system-ui!important;margin:0}
-  #jjItemNotes textarea::placeholder{color:var(--detail)!important;opacity:1}
-  #jjItemNotes .jj-note-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
-  #jjItemNotes button{width:auto!important;font:700 14px/1.25 system-ui!important;min-height:42px!important;border-radius:10px!important;padding:9px 15px!important;cursor:pointer}
-  #jjItemNotes button:disabled{opacity:.65;cursor:wait}
-  #jjItemNotes [hidden],#jjItemNotes :is([data-home-text],[data-note-alert],[data-note-read]):empty{display:none!important}
-  @media(max-width:720px),(pointer:coarse){html body .jj-note-row button[data-item-notes]{min-height:38px!important;font-size:14px!important}#jjItemNotes button{min-height:44px!important}}
-  @media print{#jjItemNotes,.jj-note-row [data-item-notes]{display:none!important}}
-  `;
-  document.head.append(css);
-  // Use explicit control colors to survive the app's broad theme overrides.
-  const dialogStyle=document.createElement('style');
-  dialogStyle.textContent=`@layer jjItemNotes {
-    #jjItemNotes,#jjItemNotes :is(textarea,button){background:var(--panel)!important;color:var(--ink)!important;border:1px solid var(--rule)!important}
-    #jjItemNotes textarea{background:var(--field)!important}
-    #jjItemNotes :is(label,strong,[data-home-text],.jj-note-label,[data-note-read]){color:var(--ink)!important}
-    #jjItemNotes button[data-note-save]{background:#d7ba77!important;border-color:#c5a45e!important;color:#10253d!important}
-    html[data-preview-theme=night] #selections button[data-item-notes],.jj-customer-view[data-customer-theme] .jj-note-row button[data-item-notes]{border-color:var(--ho-border,#7291a9)!important;background:var(--ho-panel,#233f58)!important;color:var(--ho-text,#e6effa)!important}
-    html[data-preview-theme=night] #selections button[data-written]::after,[data-customer-theme=night] button[data-written]::after{background:#ffda83!important}
+  function beforeRender(root) {
+    const field=document.activeElement, el=field?.closest('[data-group-notes]');
+    focus.delete(root);
+    if(!el||field.tagName!=='TEXTAREA'||!root.contains(el))return;
+    focus.set(root,{s:panels.get(el)?.session,id:el.dataset.groupNotes,start:field.selectionStart,
+      end:field.selectionEnd,scroll:field.scrollTop});
+  }
+  function poll(root) {
+    if(!root?.isConnected||document.hidden)return;
+    const ctx=context(root);
+    if(!ctx)return;
+    if(!root.querySelector('[data-group-notes]'))mount(root);
+    else void readAll(session(ctx.key),ctx);
+  }
+  function mount(root) {
+    if(!root?.isConnected)return;
+    const ctx=context(root), cursor=focus.get(root);
+    focus.delete(root);
+    if(!ctx){root.querySelectorAll('[data-group-notes]').forEach(e=>e.remove());return;}
+    const s=session(ctx.key), staff=ctx.staff;
+    const seen=new Set();
+    // Standalone cards keep their independent choice logic. Their single
+    // group note uses the same "ungrouped" bucket as the contractor list.
+    const groups=staff?null:new Set(ctx.list.map(i=>String(i.optionGroupId||'')));
+    root.querySelectorAll(staff?'.named-selection-group[data-selection-group-id]':'.jj830-group[data-group]').forEach(group=>{
+      const head=group.querySelector(staff?'.selection-room-heading':'.jj830-group-head');
+      const id=staff?group.dataset.selectionGroupId:groups.has(group.dataset.group)?group.dataset.group:'ungrouped';
+      let el=group.querySelector('[data-group-notes]');
+      if(!head||!id||seen.has(id)){el?.remove();return;}
+      seen.add(id);
+      if(!el||el.dataset.groupNotes!==id||panels.get(el)?.session!==s) {
+        el?.remove();
+        const name=id==='ungrouped'?'Ungrouped selections':head.querySelector('b,.jj830-group-toggle')?.textContent||'this group';
+        el=build(root,ctx,id,s,name);
+        head.after(el);
+      }
+      panels.get(el).paint(ctx);
+      if(cursor?.s===s&&cursor.id===id){
+        const field=el.querySelector('textarea');
+        if(field && !field.disabled && document.activeElement!==field){
+          // The sidebar moves the group container after the main render.
+          // Restore focus once the final layout is attached.
+          queueMicrotask(()=>{
+            if(!field.isConnected || field.disabled || document.activeElement!==document.body)return;
+            field.focus({preventScroll:true});
+            field.setSelectionRange(cursor.start,cursor.end);
+            field.scrollTop=cursor.scroll;
+          });
+        }
+      }
+    });
+    if(seen.size && !document.hidden && (!staff||section.matches('.active')))void readAll(s,ctx);
+  }
+  const style=document.createElement('style');
+  style.textContent=`@layer jjGroupNotes {
+    .jj-gn{--gn-ink:#162c45;--gn-detail:#45576e;--gn-rule:#b7c7d5;--gn-field:#fff;--gn-panel:#f4f7fa;--gn-warn:#932d1a;
+      display:grid!important;grid-template-columns:minmax(0,1fr);gap:6px 14px;padding:8px 14px 10px;min-width:0;box-sizing:border-box;
+      color:var(--gn-ink)!important;background:var(--gn-panel)!important;border-bottom:1px solid var(--gn-rule)!important}
+    html[data-preview-theme=night] #selections .jj-gn,.jj-customer-view[data-customer-theme=night] .jj-gn{
+      --gn-ink:#f6f9fd;--gn-detail:#bfd0e0;--gn-rule:#688199;--gn-field:#12273b;--gn-panel:#1b344c;--gn-warn:#ffc1ad}
+    .jj-gn-staff{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .jj-gn .jj-gn-col{min-width:0}
+    .jj-gn .jj-gn-label{display:flex!important;align-items:center;flex-wrap:wrap;gap:3px 6px;
+      color:var(--gn-ink)!important;font:700 13px/17px system-ui!important;margin:0 0 5px!important}
+    .jj-gn .jj-gn-label svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+    .jj-gn .jj-gn-label span{font:500 12px/17px system-ui!important;color:var(--gn-detail)!important}
+    .jj-gn .jj-gn-label [data-note-saved]{color:var(--gn-ink)!important;font-weight:700!important;margin-left:auto}
+    .jj-gn :is(textarea,[data-home-text]){display:block!important;box-sizing:border-box!important;
+      width:100%!important;min-width:0!important;max-width:100%!important;min-height:36px!important;max-height:145px!important;
+      font:400 14px/20px system-ui!important;letter-spacing:normal!important;text-align:left!important;text-transform:none!important;
+      color:var(--gn-ink)!important;background:var(--gn-field)!important;white-space:pre-wrap;overflow-wrap:anywhere;
+      margin:0!important;padding:7px 10px!important;border:1px solid var(--gn-rule)!important;border-radius:8px!important;
+      overflow:auto;field-sizing:content}
+    .jj-gn textarea{resize:vertical}
+    .jj-gn [data-home-text].jj-gn-empty,.jj-gn textarea::placeholder{color:var(--gn-detail)!important;opacity:1}
+    .jj-gn textarea:focus{outline:2px solid #ba974b!important;outline-offset:1px}
+    .jj-gn [data-note-actions]{display:flex!important;gap:7px;align-items:center;justify-content:flex-end;flex-wrap:wrap;grid-column:1/-1}
+    .jj-gn [data-note-status]{flex:1 1 200px;color:var(--gn-warn)!important;white-space:pre-wrap;overflow-wrap:anywhere;
+      font:600 14px/1.4 system-ui!important;max-height:150px;overflow:auto}
+    .jj-gn button{display:inline-flex!important;align-items:center;justify-content:center;min-width:0!important;width:auto!important;
+      padding:6px 12px!important;min-height:34px!important;border-radius:8px!important;margin:0!important;
+      background:var(--gn-field)!important;color:var(--gn-ink)!important;font:650 14px/1.3 system-ui!important;
+      border:1px solid var(--gn-rule)!important;cursor:pointer}
+    .jj-gn button[data-note-save]{background:#dabb75!important;border-color:#bb964b!important;color:#102336!important}
+    .jj-gn button[data-note-reload]{margin-top:5px!important}
+    .jj-gn button:disabled{opacity:.65;cursor:wait}
+    .jj-gn [hidden],.jj-gn [data-note-status]:empty{display:none!important}
+    @media(max-width:780px),(pointer:coarse){
+      .jj-gn{padding:9px 10px 11px}
+      .jj-gn :is(textarea,[data-home-text]){font-size:16px!important;min-height:42px!important;line-height:22px!important;padding:9px 10px!important}
+      .jj-gn button{min-height:42px!important}
+    }
+    @media(max-width:660px){.jj-gn-staff{grid-template-columns:minmax(0,1fr);row-gap:9px}}
+    @media print{.jj-gn{display:none!important}}
   }`;
-  document.head.append(dialogStyle);
-  window.JJItemNotes={mount,forget};
-  if (guest) window.addEventListener('hashchange',forget);
-  if (section) new MutationObserver(()=>mount(section)).observe(section,{attributes:true,attributeFilter:['class']});
+  document.head.append(style);
+  window.JJGroupNotes={beforeRender,mount,forget,pending,poll};
   const check=()=>roots().forEach(mount);
-  check();
+  if(section)new MutationObserver(()=>mount(section)).observe(section,{attributes:true,attributeFilter:['class']});
+  window.addEventListener('beforeunload',e=>{if(pending()){e.preventDefault();e.returnValue='';}});
   window.addEventListener('focus',check);
-  document.addEventListener('visibilitychange',()=>{if (!document.hidden) check();});
+  // While a contractor leaves Selections open, pick up new customer notes
+  // without re-rendering the product list or touching private drafts.
+  if(section)setInterval(()=>{
+    if(document.hidden || !section.matches('.active') || !section.querySelector('[data-group-notes]'))return;
+    const ctx=context(section);
+    if(ctx)void readAll(session(ctx.key),ctx);
+  },60000);
+  if(guest)window.addEventListener('hashchange',()=>{if(!context(null))forget();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)check();});
+  check();
 })();
+

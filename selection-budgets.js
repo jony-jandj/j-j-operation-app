@@ -45,7 +45,7 @@ function decorate(){
   const group=id==='ungrouped'?project.selectionUngroupedBudget:(project.selectionGroups||[]).find(g=>String(g.id)===id);
   const name=group?.name||items[0]?.optionGroupTitle||'Ungrouped selections';
   const tools=document.createElement('div');tools.className='jj-budget-tools';tools.innerHTML=html(group,items)+'<button type="button" class="btn jj-budget-edit" data-edit-budget><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M16 3l5 5M9 15l1-5 8-8a2 2 0 0 1 3 3l-8 8-4 2Z"/></svg><span>Set / Edit Allowance</span></button>';
-  section.querySelector('.selection-room-heading')?.after(tools);
+  (section.querySelector('[data-group-notes]')||section.querySelector('.selection-room-heading'))?.after(tools);
   tools.querySelector('button').onclick=()=>edit(String(project.id),id,name);
  });
 }

@@ -2,7 +2,7 @@
 (()=>{'use strict';
  let syncing=null,reloadFlight=null,reloading=false,updateTimer=null;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
- const editorOpen=()=>!!document.querySelector('dialog[open] form,.selection-modal-backdrop.open')||!!window.JJRequestWorkSaveGuard?.();
+ const editorOpen=()=>!!document.querySelector('dialog[open] form,.selection-modal-backdrop.open')||!!window.JJRequestWorkSaveGuard?.()||!!window.JJGroupNotes?.pending?.();
  function pending(){try{return !!(cloudSaveInFlight||cloudSaveQueued||window.JJTestWorkPay?.hasPendingEdits?.()||editorOpen()||cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState));}catch{return true;}}
  async function syncNow(){
   const button=document.getElementById('jj-save-refresh');
@@ -15,7 +15,7 @@
     await window.JJSaveRecovery?.reconnect?.();
     if(!cloudLoadedForUser){toast('Could not reconnect yet. Keep this page open.');return false;}
    }
-   if(cloudEditorActive()){toast('Finish or close the open editor before syncing.');return false;}
+   if(cloudEditorActive()||window.JJGroupNotes?.pending?.()){toast('Finish or close the open editor before syncing.');return false;}
    // Join the current bounded request. A second click must not start a parallel
    // operation or report completion while the first save is still waiting.
    if(cloudSaveInFlight){

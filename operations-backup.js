@@ -7,20 +7,22 @@
   setTimeout(()=>URL.revokeObjectURL(url),60000);
  }
  async function collect(){
-  const pendingEditors=!!window.JJTestWorkPay?.hasPendingEdits?.()||!!window.JJRequestWorkSaveGuard?.()||!!document.querySelector('.selection-modal-backdrop.open,#jjItemNotes[open]');
+  const pendingEditors=!!window.JJTestWorkPay?.hasPendingEdits?.()||!!window.JJRequestWorkSaveGuard?.()||!!window.JJGroupNotes?.pending?.()||!!document.querySelector('.selection-modal-backdrop.open');
   const data=JSON.parse(JSON.stringify(state)),capturedAt=new Date().toISOString();
   persistStateLocally();
-  const packet={type:'jj-complete-operations',version:2,capturedAt,data,sections:{jobs:'included',ledger:'not included',requests:'not included',selectionNotes:'not included'},errors:[],scope:'Jobs and embedded files visible to the signed-in account; homeowner notes, ledger and R.W. are captured at their individual server revisions. This is a records backup, not a database disaster-recovery backup.',exclusions:['Sign-in accounts and credentials','Homeowner private link secrets and unapplied event queue','Push delivery subscriptions','Files hosted outside these embedded records']};
+  const packet={type:'jj-complete-operations',version:2,capturedAt,data,sections:{jobs:'included',ledger:'not included',requests:'not included',selectionNotes:'not included',selectionGroupNotes:'not included'},errors:[],scope:'Jobs include private staff notes and embedded files. Homeowner group notes, earlier homeowner product notes, the ledger and R.W. records are captured at their individual server revisions. This backup covers records visible to the signed-in account.',exclusions:['Sign-in accounts and credentials','Homeowner private link secrets and unapplied event queue','Push delivery subscriptions','Files hosted outside these embedded records']};
   if(cloudClient&&cloudLoadedForUser){
    const tasks=[
-    ['selectionNotes',()=>cloudStateRequest(cloudClient.rpc('jj_export_selection_notes'),'Back up homeowner notes')],
+    ['selectionNotes',()=>cloudStateRequest(cloudClient.rpc('jj_export_selection_notes'),'Back up earlier homeowner product notes')],
+    ['selectionGroupNotes',()=>cloudStateRequest(cloudClient.rpc('jj_export_selection_group_notes'),'Back up homeowner group notes')],
     ['ledger',()=>cloudStateRequest(cloudClient.rpc('jj_work_pay_read'),'Back up payments')],
     ['requests',()=>cloudStateRequest(cloudClient.from('jj_rw_requests').select('*').order('id').range(0,999),'Back up requests')]
    ];
    const results=await Promise.allSettled(tasks.map(async([key,read])=>{
     const result=await read();if(result.error)throw result.error;
     if(key==='ledger'&&(!result.data?.document||result.data.revision==null))throw Error('Incomplete payment backup response');
-    if(key==='selectionNotes'&&!Array.isArray(result.data))throw Error('Incomplete homeowner notes backup response');
+    if(key==='selectionNotes'&&!Array.isArray(result.data))throw Error('Incomplete homeowner product notes backup response');
+    if(key==='selectionGroupNotes'&&!Array.isArray(result.data))throw Error('Incomplete homeowner group notes backup response');
     if(key==='requests'&&!Array.isArray(result.data))throw Error('Incomplete request backup response');
     if(key==='requests'){
      // PostgREST may cap rows. Continue until an empty page, not a guessed count.
@@ -39,8 +41,8 @@
   packet.complete=packet.errors.length===0;
   const stamp=new Date().toLocaleDateString('en-CA');
   download(packet,`JJ_${packet.complete?'Complete':'PARTIAL'}_Operations_Backup_${stamp}.json`);
-  toast(packet.complete?'Full backup exported: jobs, photos, homeowner notes, payment records and R.W. files.':'Partial backup exported. Jobs/photos are included; some cloud records could not load.');
-  if(!packet.complete)alert('The backup is PARTIAL. Keep it, reconnect, and export again for a complete copy.\n\n'+packet.errors.join('\n'));
+  toast(packet.complete?'Full backup exported with jobs, photos, notes, payment records and R.W. files.':'Partial backup exported. Check the missing records before relying on it.');
+  if(!packet.complete)alert('The backup is PARTIAL. Keep it, resolve the issues below and export again for a complete copy.\n\n'+packet.errors.join('\n'));
   return packet;
  }
  window.JJOperationsBackup={export(){if(!flight)flight=collect().catch(e=>{alert('Could not export: '+e.message);return null;}).finally(()=>{flight=null});return flight;},async exportDeviceHistory(){
