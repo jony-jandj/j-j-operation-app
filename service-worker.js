@@ -1,5 +1,5 @@
 importScripts('./request-work-push-sw.js?v=20261026-descriptive');
-const CACHE_NAME = 'jj-live-20261217-group-notes';
+const CACHE_NAME = 'jj-live-20261221-group-alerts-v1';
 const APP_SHELL = [
  './selection-notes.js',
  './homeowner-cache.js',

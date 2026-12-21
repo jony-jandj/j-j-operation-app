@@ -45,10 +45,21 @@
     void refresh();
     return true;
   }
+  // A note notification supersedes cached comments, including a read already
+  // underway. The next mount fetches fresh data and retains contractor drafts.
+  function invalidate() {
+    if(guest||!section)return;
+    const ctx=context(section);
+    const s=ctx&&sessions.get(ctx.key);
+    if(!s)return;
+    ++s.reads;
+    s.loading=s.time=0;
+    s.ready=s.failed=false;
+  }
   async function readAll(s,ctx,force=false) {
     if(s.loading || (!force&&Date.now()-s.time<30000))return;
-    s.loading=true;
     const seq=++s.reads;
+    s.loading=seq;
     try {
       const data=await request(ctx.args);
       if(seq!==s.reads || sessions.get(s.key)!==s)return;
@@ -59,9 +70,11 @@
       if(seq!==s.reads || sessions.get(s.key)!==s || lost(error))return;
       s.failed=true;
     } finally {
-      s.loading=false;
-      s.time=Date.now();
-      if(sessions.get(s.key)===s) repaint(s);
+      if(s.loading===seq){
+        s.loading=0;
+        s.time=Date.now();
+        if(sessions.get(s.key)===s)repaint(s);
+      }
     }
   }
   const safeKey=id=>Object.hasOwn(Object.prototype,id)||['__jjAutoSync','currentUser','selectedProjectId'].includes(id)||id.startsWith('group:')
@@ -317,7 +330,7 @@
     @media print{.jj-gn{display:none!important}}
   }`;
   document.head.append(style);
-  window.JJGroupNotes={beforeRender,mount,forget,pending,poll};
+  window.JJGroupNotes={beforeRender,mount,forget,pending,poll,invalidate};
   const check=()=>roots().forEach(mount);
   if(section)new MutationObserver(()=>mount(section)).observe(section,{attributes:true,attributeFilter:['class']});
   window.addEventListener('beforeunload',e=>{if(pending()){e.preventDefault();e.returnValue='';}});

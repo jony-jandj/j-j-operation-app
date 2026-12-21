@@ -16,10 +16,38 @@ const bellWrap=document.createElement('div');bellWrap.className='jj-rw rw-bell-w
 const dialog=document.createElement('dialog');dialog.id='rw-dialog';dialog.className='jj-rw';document.body.append(dialog);
 function mount(){const dash=document.getElementById('dashboard');if(dash&&host.parentElement!==dash)dash.prepend(host);const h=document.querySelector('.operations-header .header-actions');if(h&&!bellWrap.isConnected)h.prepend(bellWrap);render();}
 function noticeText(n){if(n.context?.message)return n.context.message;const r=requests.find(r=>r.id===n.request_id);return `${name(n.actor)} ${n.event==='assigned'?'assigned you':n.event==='completed'?'completed':'reopened'} “${r?.title||'Work request'}”${r?.job_name?' — '+r.job_name:''}`}
-async function openSelectionNotice(n){const c=n.context,p=state.projects.find(p=>String(p.id)===String(c?.jobId));if(!p)throw Error('This job is no longer available. Refresh and try again.');if(window.JJTestWorkPay?.flushEdits&&!await JJTestWorkPay.flushEdits())return false;state.selectedProjectId=p.id;setInbox(false);if(window.JJRedesign)await JJRedesign.navigate('selections');else{renderSelections();go('selections')}if(!document.getElementById('selections')?.classList.contains('active'))return false;window.setSelectionFilter?.('All');await new Promise(requestAnimationFrame);const target=[...document.querySelectorAll('.named-selection-group')].find(g=>g.dataset.selectionGroupId===c.groupId);if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.style.scrollMarginTop='160px';target.scrollIntoView({block:'start',behavior:'smooth'});}else toast('Selection group is no longer available; showing this job’s selections.');return true;}
+const noteNotice=n=>n.context?.kind==='homeowner-selection'&&['note-added','note-updated','note-cleared'].includes(n.context.action);
+async function openSelectionNotice(n){
+ const c=n.context,job=String(c.jobId);
+ if(window.JJTestWorkPay?.flushEdits&&!await JJTestWorkPay.flushEdits())return false;
+ const p=state.projects.find(project=>String(project.id)===job);
+ if(!p)throw Error('This job is no longer available. Refresh and try again.');
+ state.selectedProjectId=p.id;
+ setInbox(false);
+ // Show the group even if no product has been chosen. Leave other jobs' filters alone.
+ if(typeof selectedOnlyProjects!=='undefined')selectedOnlyProjects.delete(job);
+ if(noteNotice(n))window.JJGroupNotes?.invalidate?.();
+ window.buildProjectSidebar?.();
+ if(window.JJRedesign)await JJRedesign.navigate('selections');
+ else{renderSelections();go('selections')}
+ const root=document.getElementById('selections');
+ if(!root?.classList.contains('active')||String(state.selectedProjectId)!==job)return false;
+ window.setSelectionFilter?.('All');
+ // Navigation resets scroll on the second frame. Let it finish before targeting the group.
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ if(!root.classList.contains('active')||String(state.selectedProjectId)!==job)return false;
+ const target=[...root.querySelectorAll('.named-selection-group')].find(g=>g.dataset.selectionGroupId===String(c.groupId));
+ if(target){
+  target.tabIndex=-1;
+  target.focus({preventScroll:true});
+  target.style.scrollMarginTop=((document.getElementById('redesignChrome')?.getBoundingClientRect().height||140)+16)+'px';
+  target.scrollIntoView({block:'start',behavior:'instant'});
+ }else toast('Selection group is no longer available. Showing this job’s selections.');
+ return true;
+}
 
 let inboxRenderKey='';
-function inbox(){const key=JSON.stringify([notices,people,requests.map(r=>[r.id,r.title,r.job_name]),unread,busy,me?.id,loading,error]);if(key===inboxRenderKey)return;inboxRenderKey=key;const count=notices.filter(n=>!n.read_at).length;const badge=bellWrap.querySelector('#rw-badge');badge.textContent=count;badge.hidden=!count;bellWrap.querySelector('#rw-bell').setAttribute('aria-label',`Notifications, ${count} unread`);bellWrap.querySelector('[data-rw="read-all"]').disabled=!count||busy;bellWrap.querySelector('[data-rw="all-notices"]').setAttribute('aria-pressed',!unread);bellWrap.querySelector('[data-rw="unread"]').setAttribute('aria-pressed',unread);bellWrap.querySelector('#rw-notices').innerHTML=notices.filter(n=>!unread||!n.read_at).map(n=>{const r=requests.find(r=>r.id===n.request_id);return `<button class="rw-notice" data-rw="notice" data-id="${E(n.id)}" data-unread="${!n.read_at}"><span class="rw-dot"></span><span>${E(noticeText(n))}<small>${n.context?.kind==='homeowner-selection'?'Homeowner selections':'Request work'}</small><small>${E(new Date(n.created_at).toLocaleString())} · ${n.read_at?'Read':'Unread'}</small></span></button>`}).join('')||`<p class="rw-muted">${!me?'Sign in to see your notifications.':loading?'Loading…':error?'Notifications unavailable. Use Refresh in Request Work.':unread?'You’re all caught up.':'No notifications yet.'}</p>`;}
+function inbox(){const key=JSON.stringify([notices,people,requests.map(r=>[r.id,r.title,r.job_name]),unread,busy,me?.id,loading,error]);if(key===inboxRenderKey)return;inboxRenderKey=key;const count=notices.filter(n=>!n.read_at).length;const badge=bellWrap.querySelector('#rw-badge');badge.textContent=count;badge.hidden=!count;bellWrap.querySelector('#rw-bell').setAttribute('aria-label',`Notifications, ${count} unread`);bellWrap.querySelector('[data-rw="read-all"]').disabled=!count||busy;bellWrap.querySelector('[data-rw="all-notices"]').setAttribute('aria-pressed',!unread);bellWrap.querySelector('[data-rw="unread"]').setAttribute('aria-pressed',unread);bellWrap.querySelector('#rw-notices').innerHTML=notices.filter(n=>!unread||!n.read_at).map(n=>{const r=requests.find(r=>r.id===n.request_id);return `<button class="rw-notice" data-rw="notice" data-id="${E(n.id)}" data-unread="${!n.read_at}"><span class="rw-dot"></span><span>${E(noticeText(n))}<small>${noteNotice(n)?'Homeowner note':n.context?.kind==='homeowner-selection'?'Homeowner selections':'Request work'}</small><small>${E(new Date(n.created_at).toLocaleString())} · ${n.read_at?'Read':'Unread'}</small></span></button>`}).join('')||`<p class="rw-muted">${!me?'Sign in to see your notifications.':loading?'Loading…':error?'Notifications unavailable. Use Refresh in Request Work.':unread?'You’re all caught up.':'No notifications yet.'}</p>`;}
 let expandedRequest='',inlineMessage='';const noteDrafts=new Map();
 function visibleRequests(v){return requests.filter(r=>v==='completed'?r.status==='Completed':r.status!=='Completed'&&(v==='all'||assignees(r).includes(me?.id))).sort((a,b)=>v==='completed'?b.updated_at.localeCompare(a.updated_at):(a.due_date||'9999').localeCompare(b.due_date||'9999')||b.created_at.localeCompare(a.created_at));}
 function inlineDetails(r){const draft=noteDrafts.get(r.id);return `<div class="rw-inline" id="rw-inline-${E(r.id)}"><p class="rw-description">${E(r.description)}</p><small>Requested by ${E(name(r.created_by))}${assignees(r).length>1?' · Shared request; any assignee can complete it.':''}</small>${r.assignee_notes?`<p class="rw-description rw-full-notes">${E(r.assignee_notes)}</p>`:''}${assignees(r).includes(me?.id)?`<div class="rw-inline-note"><label for="rw-note-${E(r.id)}">Add a note</label><textarea id="rw-note-${E(r.id)}" data-rw-note="${E(r.id)}" rows="2" maxlength="2000" placeholder="Add an update…" ${busy?'disabled':''}>${E(draft?.text||'')}</textarea><button data-rw="inline-note" data-id="${E(r.id)}" ${busy?'disabled':''}>Save note</button></div>`:''}<button class="rw-manage" data-rw="details" data-id="${E(r.id)}">Details, files & editing</button></div>`;}
@@ -73,9 +101,13 @@ async function saveInlineNote(id){const r=requests.find(r=>r.id===id),draft=note
 let pushOpening=false;
 navigator.serviceWorker?.addEventListener('message',e=>{if(e.data?.type!=='JJ_RW_PUSH_OPEN')return;try{const u=new URL(e.data.url);if(u.origin!==location.origin)return;const here=new URL(location.href);for(const k of ['rwRequest','rwNotice','rwRecipient','selectionNotice']){const v=u.searchParams.get(k);if(v)here.searchParams.set(k,v);else here.searchParams.delete(k)}history.replaceState(null,'',here);refresh(true).then(openPushTarget);}catch{}});
 
+// On a phone the inbox can arrive before sign-in has restored the job list.
+window.addEventListener('jj-staff-jobs-ready',openPushTarget);
+window.addEventListener('load',openPushTarget,{once:true});
 async function openPushTarget(){
  const u=new URL(location.href),id=u.searchParams.get('rwRequest'),selectionId=u.searchParams.get('selectionNotice');if((!id&&!selectionId)||!me||pushOpening)return;
  if(u.searchParams.get('rwRecipient')!==me.id)return;
+ if(selectionId&&(document.readyState!=='complete'||typeof cloudLoadedForUser==='undefined'||cloudLoadedForUser!==me.id||cloudAccountChanged||!state.projects?.length))return;
  pushOpening=true;try{if(selectionId){const notice=notices.find(n=>String(n.id)===selectionId&&n.context?.kind==='homeowner-selection');if(notice&&await openSelectionNotice(notice)){await mark([notice.id]);for(const k of ['selectionNotice','rwRecipient','rwNotice'])u.searchParams.delete(k);history.replaceState(null,'',u)}return;}if(!await openRequest(id))return;const n=notices.find(n=>String(n.id)===u.searchParams.get('rwNotice')&&n.request_id===id);if(n)await mark([n.id]);if(document.querySelector('#dashboard.active')){for(const k of ['rwRequest','rwNotice','rwRecipient','selectionNotice'])u.searchParams.delete(k);history.replaceState(null,'',u)}}catch(e){error=e.message||'Could not open notification. Try again.';render()}finally{pushOpening=false}
 }
 async function openRequest(id){setInbox(false);focused=id;boardMine=false;const target=requests.find(r=>r.id===id);if(target?.planned_date){boardDate=target.planned_date;dayOverrides.set(target.planned_date,false);}else boardUnscheduled=true;expandedRequest=id;view=requests.find(r=>r.id===id)?.status==='Completed'?'completed':'all';if(window.JJRedesign)await JJRedesign.navigate('dashboard');else go('dashboard');if(!document.getElementById('dashboard')?.classList.contains('active'))return false;mount();const card=host.querySelector(`[data-request="${CSS.escape(id)}"]`);if(!card){error='This request is no longer available. Refresh the request list.';render();return false;}for(let parent=card.parentElement;parent&&parent!==host;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;card.setAttribute('tabindex','-1');card.focus({preventScroll:true});card.style.scrollMarginTop=((document.getElementById('redesignChrome')?.getBoundingClientRect().height||80)+20)+'px';card.scrollIntoView({block:'start',behavior:'instant'});return true;}

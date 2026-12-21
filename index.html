@@ -6802,6 +6802,7 @@ async function finishCloudLogin(user){
   subscribeCloudState();
   syncUserSelector();
   renderAll();
+  if(cloudLoadedForUser) window.dispatchEvent(new Event('jj-staff-jobs-ready'));
   if(cloudLoadedForUser && !cloudSaveQueued && !cloudSaveInFlight) setCloudStatus('Live','saved');
 }
 async function loadCloudState(){
@@ -11199,11 +11200,11 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <script src="selections-navigation.js?v=20261021-reorder-mode"></script>
 
-<link rel="stylesheet" href="request-work.css?v=20261201-card-preview"><script src="request-work.js?v=20261201-card-preview"></script>
+<link rel="stylesheet" href="request-work.css?v=20261201-card-preview"><script src="request-work.js?v=20261221-group-alerts-v1"></script>
 
 <script src="./request-work-push.js"></script>
 
-<script src="selection-notes.js?v=20261217-group-notes"></script>
+<script src="selection-notes.js?v=20261221-group-alerts-v1"></script>
 <script src="staff-favorites.js?v=20261214-sync-recovery"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
