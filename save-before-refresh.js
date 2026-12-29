@@ -43,9 +43,17 @@
   }).catch(error=>{console.warn('Manual sync failed',error);toast('Sync could not finish. Keep this page open and try again.');return false;}).finally(()=>{syncing=null});
   return syncing;
  }
+ // Checked rows are local working selections, not unsaved cloud data.
+ // Defer automatic reload only. Manual sync and editing should remain available.
+ function activeBatch(){
+  return (typeof selectedPOIds!=='undefined' && selectedPOIds.size>0) ||
+    (typeof selectedEstimateRows!=='undefined' && selectedEstimateRows.size>0) ||
+    (typeof selectedEstimatePORows!=='undefined' && selectedEstimatePORows.size>0) ||
+    !!document.querySelector('dialog[open],.po-row-select:checked,[data-po-id]:checked,[data-work-check]:checked,[data-sub-select]:checked,[data-jj-bulk-id]:checked,.estimate-select:checked,.estimate-po-check:checked');
+ }
  async function updateWhenIdle(){
   clearTimeout(updateTimer);
-  if(editorOpen()||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||pending()){
+  if(activeBatch()||editorOpen()||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||pending()){
    updateTimer=setTimeout(()=>void reload(true),2000);return false;
   }
   if(!cloudLoadedForUser||!cloudBaseState)return false;
@@ -53,7 +61,7 @@
   try{await window.JJSaveRecovery?.flush?.();}
   catch(error){console.warn('App update deferred until the recovery backup is available',error);return false;}
   // Another edit may have started while the device backup was writing.
-  if(!cloudLoadedForUser||pending()||cloudEditorActive()||window.JJSaveRecovery?.hasPending?.()){
+  if(!cloudLoadedForUser||activeBatch()||pending()||cloudEditorActive()||window.JJSaveRecovery?.hasPending?.()){
    updateTimer=setTimeout(()=>void reload(true),2000);return false;
   }
   reloading=true;location.reload();return true;
