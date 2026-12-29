@@ -546,7 +546,15 @@ function refreshPOPayoutSummary(){
 }
 
 function alloc(x){if(x.stage)return stageAlloc(x);if(reservePO(x.po)){const c=cfg(x);return stageAlloc({stage:{kind:c.sub?'Sub':'In-house',company:c.company,crew:c.splits,budgetCents:payoutBudget(x)}});}const c=cfg(x),base=Math.round(cents(x.po.builderCost)*Number(c.housePct??60)/100);return c.sub?[{person:doc?.companies?.[c.company]?.name||'Unassigned supplier / sub',companyId:c.company,pct:Number(c.subPct),amount:Math.round(cents(x.po.builderCost)*Number(c.subPct)/100)}]:(c.splits||[]).filter(s=>s.name&&Number(s.pct)>0).map(s=>({person:s.name,pct:Number(s.pct),amount:Math.round(base*Number(s.pct)/100)}));}
-function paid(workId,name){return Object.values(doc?.payments||{}).filter(p=>!p.voided).flatMap(p=>p.lines).filter(l=>l.workId===workId&&l.person===name).reduce((s,l)=>s+l.amount,0);}
+// Build one index per render. Never retain payment totals between edits or reads.
+function paymentTotals(){
+ const sums=new Map();
+ for(const p of Object.values(doc?.payments||{}))if(!p.voided)for(const line of p.lines||[]){
+  const key=JSON.stringify([line.workId,line.person]);sums.set(key,(sums.get(key)||0)+line.amount);
+ }
+ return sums;
+}
+function paid(workId,name,totals=paymentTotals()){return totals.get(JSON.stringify([workId,name]))||0;}
 const subSelected=new Set();
 function incomplete(id){
  const w=doc?.work?.[id],life=doc?.lifecycle?.[id];if(life?.incomplete)return true;
@@ -554,20 +562,19 @@ function incomplete(id){
  if(life?.partialComplete)return w.allocations.some(a=>billedAmount(doc,id,a)<a.amount);
  return w.workState==='In progress';
 }
-function ticketProgress(id){
+function ticketProgress(id,totals=paymentTotals()){
  const w=effectiveWork(id),x=entry(id),allocations=w?.allocations|| (x?alloc(x):[]);
- return allocations.reduce((t,a)=>{const billed=billedAmount(doc,id,a),already=paid(id,a.person);t.payout+=a.amount;t.billed+=billed;t.paid+=already;t.remaining+=Math.max(0,a.amount-already);t.unfinished+=Math.max(0,a.amount-billed);t.due+=Math.max(0,billed-already);return t;},{payout:0,billed:0,paid:0,remaining:0,unfinished:0,due:0});
+ return allocations.reduce((t,a)=>{const billed=billedAmount(doc,id,a),already=paid(id,a.person,totals);t.payout+=a.amount;t.billed+=billed;t.paid+=already;t.remaining+=Math.max(0,a.amount-already);t.unfinished+=Math.max(0,a.amount-billed);t.due+=Math.max(0,billed-already);return t;},{payout:0,billed:0,paid:0,remaining:0,unfinished:0,due:0});
 }
 function effectiveWork(id,x=entry(id)){const w=doc?.work?.[id];return w?{...w,line:x?.stage?x.stage.title:w.line,builderCost:x?.stage?cents(x.po.builderCost):w.builderCost,description:x?description(x):w.description,completedDate:doc?.lifecycle?.[id]?.completedDate||w.completedDate}:null;}
 function billedAmount(d,id,a){const w=d.work[id],life=d.lifecycle?.[id];if(!w||life?.incomplete)return 0;if(life?.completedDate||w.completedDate)return a.amount;return Math.min(a.amount,Math.max(0,Number(life?.partialComplete?.amounts?.[a.person]||0)));}
 function hasBill(id){return !!doc?.work[id]&&doc.work[id].allocations.some(a=>billedAmount(doc,id,a)>0);}
 function billWork(id,x=entry(id)){const w=effectiveWork(id,x);if(!w)return null;return {...w,partialComplete:incomplete(id),completedDate:w.completedDate||doc.lifecycle?.[id]?.partialComplete?.date,allocations:w.allocations.map(a=>({...a,agreedAmount:a.amount,amount:billedAmount(doc,id,a)})).filter(a=>a.amount>0)};}
 function remainingToPay(list){return list.reduce((sum,r)=>sum+Math.max(0,r.balance),0);}
-function rows(){
- const byKey=new Map(entries().map(x=>[x.key,x])),paymentTotals=new Map();
- for(const p of Object.values(doc?.payments||{}))if(!p.voided)for(const line of p.lines||[]){const k=JSON.stringify([line.workId,line.person]);paymentTotals.set(k,(paymentTotals.get(k)||0)+line.amount);}
+function rows(totals=paymentTotals()){
+ const byKey=new Map(entries().map(x=>[x.key,x]));
  return Object.keys(doc?.work||{}).filter(id=>byKey.get(id)?.po.status==='Approved'&&hasBill(id)).flatMap(workId=>{
-  const w=billWork(workId,byKey.get(workId));return w.allocations.map(a=>({...a,workId,w,balance:a.amount-(paymentTotals.get(JSON.stringify([workId,a.person]))||0)}));
+  const w=billWork(workId,byKey.get(workId));return w.allocations.map(a=>({...a,workId,w,balance:a.amount-paid(workId,a.person,totals)}));
  });
 }
 // Reporting slices are derived from saved completion/payment history. They never
@@ -625,10 +632,10 @@ function statementCard(r){return compactPrintCard({...r.w,allocations:[{person:r
 function payoutSnapshot(x){return {...(x.stage?{stageId:x.stage.id,parentKey:x.parentKey}:{}),fundingSource:x.po.fundingSource||'estimate',...fundingSnapshot(x),costCategory:x.po.parentGroup||'',costCode:x.po.costCode||'',jobId:String(x.p.id),job:x.p.name,po:String(x.po.id),line:getPOBaseTitle(x.po),description:description(x),builderCost:cents(x.po.builderCost),kind:cfg(x).sub?'Sub':'In-house',workState:'In progress',status:'Approved',allocations:alloc(x),recordedAt:new Date().toISOString(),recordedBy:state.currentUser};}
 function payableRows(){return reportRows();}
 function paymentStatus(amount,balance){return balance<=0?'Paid in full':balance<amount?'Partially paid':'Unpaid';}
-function progressPaymentHTML(x){
- const w=effectiveWork(x.key)||payoutSnapshot(x),total=ticketProgress(x.key);
+function progressPaymentHTML(x,totals){
+ const w=effectiveWork(x.key)||payoutSnapshot(x),total=ticketProgress(x.key,totals);
  return '<div class="jj-progress-payment"><b>'+paymentStatus(total.payout,total.remaining)+'</b><div>Agreed payout <b>'+M(total.payout)+'</b> · Sent to Bills <b>'+M(total.billed)+'</b> · Remaining to send to Bills <b>'+M(total.unfinished)+'</b></div><div>Actually paid '+M(total.paid)+' · Due in Bills '+M(total.due)+' · Total left to pay '+M(total.remaining)+'</div></div>'+
- w.allocations.map(a=>{const already=paid(x.key,a.person),billed=billedAmount(doc,x.key,a);return '<div class="jj-progress-payment"><strong>'+E(a.person)+'</strong><div>Payout '+M(a.amount)+' · Paid '+M(already)+' · Remaining '+M(Math.max(0,a.amount-already))+'</div></div>';}).join('')+
+ w.allocations.map(a=>{const already=paid(x.key,a.person,totals),billed=billedAmount(doc,x.key,a);return '<div class="jj-progress-payment"><strong>'+E(a.person)+'</strong><div>Payout '+M(a.amount)+' · Paid '+M(already)+' · Remaining '+M(Math.max(0,a.amount-already))+'</div></div>';}).join('')+
  (total.unfinished>0?action('partial-complete',x.key,'Partially Complete','btn btn-gold'):'')+
  (hasBill(x.key)?action('view-bill',x.key,'View in Bills'):'');
 }
@@ -657,7 +664,7 @@ async function ledgerRPC(name,args){
  if(navigator.onLine===false)throw Error('You are offline. Reconnect and retry; your edits are still here.');
  const controller=new AbortController();let timer,call=cloudClient.rpc(name,args);
  if(typeof call.abortSignal==='function')call=call.abortSignal(controller.signal);
- try{return await Promise.race([Promise.resolve(call),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Connection did not confirm the save. Your edits are still here. Refresh the record before retrying.'));},LEDGER_WAIT_MS);})]);}
+ try{return await Promise.race([Promise.resolve(call),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error(name==='jj_work_pay_read'?'Payment records took too long to load. Please retry.':'Connection did not confirm the save. Your edits are still here. Refresh the record before retrying.'));},LEDGER_WAIT_MS);})]);}
  finally{clearTimeout(timer);}
 }
 async function waitForLedger(){while(busy)await new Promise(resolve=>setTimeout(resolve,40));}
@@ -676,13 +683,18 @@ function ensurePOPayouts(retry=false){
 }
 window.addEventListener('online',()=>{if(document.getElementById('paybyline')?.classList.contains('active')&&poHubView==='splits')ensurePOPayouts(true);});
 function load(){if(!ledgerLoadFlight)ledgerLoadFlight=readLedger().finally(()=>{ledgerLoadFlight=null});return ledgerLoadFlight;}
+function validLedger(data){
+ return Number.isSafeInteger(data?.revision)&&['work','payments','configs','companies'].every(key=>{
+  const value=data.document?.[key];return !!value&&typeof value==='object'&&!Array.isArray(value);
+ });
+}
 async function readLedger(){
  const firstLoad=!doc;
  if(!cloudClient)throw Error('Sign in to cloud before using Job Closeout.');
  const r=await ledgerRPC('jj_work_pay_read');
  if(r.error)throw Error((['PGRST202','42P01','42883'].includes(r.error.code)?'Job Closeout setup is missing. ':'Could not load Job Closeout. Retry Refresh. Your local entries are kept. ')+(r.error.message||'Check your connection.'));
  const next=r.data?.document,version=r.data?.revision;
- if(!Number.isSafeInteger(version)||version<revision||!['work','payments','configs','companies'].every(key=>next?.[key]&&typeof next[key]==='object'&&!Array.isArray(next[key]))){
+ if(!validLedger(r.data)||version<revision){
   throw Error('Could not confirm the latest Job Closeout revision.');
  }
  doc=next;revision=version;
@@ -707,20 +719,26 @@ async function change(fn,repaint=true,keepInputs=false){
  const slow=setTimeout(()=>ledgerSaveNotice('Still saving to cloud… Keep this window open. No need to click again.'),4000);
  try{
   if(!doc||ledgerNeedsRefresh){await load();ledgerNeedsRefresh=false;}
-  const next=clone(doc);fn(next);
-  let r;const original=clone(doc),desired=clone(next);
+  // Keep the two input snapshots intact if a conflict requires a rebase.
+  const original=doc,desired=clone(original);fn(desired);
+  let r,next=desired;
   for(let attempt=0;attempt<3;attempt++){
-   try{r=await ledgerRPC('jj_work_pay_save',{expected_revision:revision,new_document:next});}
-   catch(e){ledgerNeedsRefresh=true;throw e;}
+   const expected=revision;
+   try{
+    r=await ledgerRPC('jj_work_pay_save',{expected_revision:expected,new_document:next});
+    if(!r.error&&(!validLedger(r.data)||r.data.revision!==expected+1))throw Error('The server did not return a confirmed payment record.');
+   }catch(e){ledgerNeedsRefresh=true;throw e;}
    if(!r.error)break;
    if(!/ledger changed on another device/i.test(r.error.message||'')||!window.JJAutomaticSync||attempt===2){ledgerNeedsRefresh=true;throw r.error;}
    ledgerSaveNotice('Syncing the latest changes from another device…');
-   await load();
-   const rebased=JJAutomaticSync.rebaseLedger(original,desired,doc);
-   for(const k of Object.keys(next))delete next[k];Object.assign(next,rebased);
+   ledgerNeedsRefresh=true;
+   await load();ledgerNeedsRefresh=false;
+   next=JJAutomaticSync.rebaseLedger(original,desired,doc);
   }
   if(r.error){ledgerNeedsRefresh=true;throw r.error;}
-  const previous=doc;doc=r.data.document;revision=Number(r.data.revision);committed=true;
+  const previous=doc;
+  if(r.data.revision>=revision){doc=r.data.document;revision=r.data.revision;}
+  committed=true;
   let changedSplits=false;for(const x of entries()){if(x.stage)continue;const c=doc.configs[x.key];if(c&&JSON.stringify(c)!==JSON.stringify(previous?.configs?.[x.key])){if(!c.sub)x.po.splits=clone(c.splits);x.po.subs=c.sub;x.po.subPct=c.subPct;x.po.subId=c.company;changedSplits=true;}}
   if(changedSplits)saveState(false);
   if(repaint){renderPayByLine();if(document.getElementById('jj-workpay').classList.contains('active'))render();}else refreshPOPayoutSummary();
@@ -825,16 +843,31 @@ function summaryBackButton(){return '<div style="margin-bottom:12px;text-align:l
 function render(){if(!doc){page.innerHTML=summaryBackButton()+'<h2>Job Closeout</h2><p>Connect to payment storage to continue.</p>'+action('refresh','','Connect / Refresh');return;}
  page.innerHTML=workflowPath(mode==='work'?'work':'bills')+summaryBackButton()+`<div class="page-title"><h2>${mode==='subs'?'Subs bills':mode==='inhouse'?'In-house bills':mode==='work'?'Job Closeout':mode==='bills'?'All bills':'Payment history'}</h2>${action('refresh','','Refresh')}${action('export','','Export payment backup')}</div><div class="toolbar">${action('mode','work','Job Closeout')}${action('mode','history','Payment history')}${action('mode','subs','Subs bills')}${action('mode','inhouse','In-house bills')}</div>`;
  if(mode==='history'){renderHistory();return;}
- if(mode==='subs'){kind='Sub';const scopes=approvedEntries().filter(x=>cfg(x).sub&&hasBill(x.key)&&(!job||String(x.p.id)===job));page.innerHTML+='<div class="toolbar">'+select('kind','Team',['Everyone','In-house',['Sub','Subs']],kind)+select('job','Job',[['','All jobs'],...state.projects.map(p=>[String(p.id),p.name])],job)+'</div>'+action('print-subs','','Print all subs')+action('pay-subs','','Record payment for selected ('+subSelected.size+')')+'<p>Select completed P.O.s for one sub company to record one combined payment, or use Record payment on an individual line.</p>';const companies=new Set(scopes.map(x=>cfg(x).company));for(const company of companies){page.innerHTML+=`<div class="section-head"><h3>${E(doc.companies[company]?.name||'Unassigned supplier / sub')}</h3>${action('print-sub',company??'','Print this sub')}</div>`;const group=scopes.filter(x=>cfg(x).company===company);for(const section of scopeSections(group)){const lines=section.lines;page.innerHTML+=`<h4>${E(lines[0].p.name)} · ${section.label}</h4><table><tr><th>Select</th><th>P.O. / Work</th><th>Builder cost</th><th>Sub %</th><th>Payout</th><th>Paid / Owed</th><th></th></tr>${lines.map(x=>{const r=rows().find(r=>r.workId===x.key),ready=r&&r.balance>0;return `<tr><td><input type="checkbox" data-sub-select value="${E(x.key)}" aria-label="Select ${E(x.po.id)} for payment" ${subSelected.has(x.key)?'checked':''} ${ready?'':'disabled'}></td><td>${action('po-detail',x.key,getPOBaseTitle(x.po)+' · '+x.p.name+' · '+x.po.id)} ${E(getPOBaseTitle(x.po))}${incomplete(x.key)?'<br><strong>Partially Complete</strong>':''}</td><td>${money(x.po.builderCost)}</td><td>${reservePO(x.po)?'From reserve':Number(cfg(x).subPct).toFixed(2)+'%'}</td><td>${M(billWork(x.key)?.allocations.reduce((n,a)=>n+a.amount,0)||0)}</td><td>${r?M(r.amount-r.balance)+' paid / '+M(r.balance)+' owed · '+paymentStatus(r.amount,r.balance):'Not complete'}</td><td>${ready?action('pay',JSON.stringify([x.key,r.person]),'Record payment'):r?'Paid':x.po.status==='Approved'?action('complete',x.key,'Work complete'):'Awaiting approval'}</td></tr>`;}).join('')}<tr><td colspan="4">${section.label} payout total</td><td>${M(lines.reduce((s,x)=>s+(billWork(x.key)?.allocations.reduce((n,a)=>n+a.amount,0)||0),0))}</td></tr></table>`;}}return;}
- if(mode==='inhouse')kind='In-house';page.innerHTML+=filters();const list=(['inhouse','bills'].includes(mode)?billsReportRows():rows()).filter(r=>matches(r.w));
+ if(mode==='subs'){
+  kind='Sub';
+  const byTicket=new Map();
+  for(const row of rows())if(!byTicket.has(row.workId))byTicket.set(row.workId,row);
+  const scopes=approvedEntries().filter(x=>cfg(x).sub&&hasBill(x.key)&&(!job||String(x.p.id)===job));page.innerHTML+='<div class="toolbar">'+select('kind','Team',['Everyone','In-house',['Sub','Subs']],kind)+select('job','Job',[['','All jobs'],...state.projects.map(p=>[String(p.id),p.name])],job)+'</div>'+action('print-subs','','Print all subs')+action('pay-subs','','Record payment for selected ('+subSelected.size+')')+'<p>Select completed P.O.s for one sub company to record one combined payment, or use Record payment on an individual line.</p>';const companies=new Set(scopes.map(x=>cfg(x).company));
+  let sections='';
+  for(const company of companies){sections+=`<div class="section-head"><h3>${E(doc.companies[company]?.name||'Unassigned supplier / sub')}</h3>${action('print-sub',company??'','Print this sub')}</div>`;const group=scopes.filter(x=>cfg(x).company===company);for(const section of scopeSections(group)){const lines=section.lines;sections+=`<h4>${E(lines[0].p.name)} · ${section.label}</h4><table><tr><th>Select</th><th>P.O. / Work</th><th>Builder cost</th><th>Sub %</th><th>Payout</th><th>Paid / Owed</th><th></th></tr>${lines.map(x=>{const r=byTicket.get(x.key),ready=r&&r.balance>0;return `<tr><td><input type="checkbox" data-sub-select value="${E(x.key)}" aria-label="Select ${E(x.po.id)} for payment" ${subSelected.has(x.key)?'checked':''} ${ready?'':'disabled'}></td><td>${action('po-detail',x.key,getPOBaseTitle(x.po)+' · '+x.p.name+' · '+x.po.id)} ${E(getPOBaseTitle(x.po))}${incomplete(x.key)?'<br><strong>Partially Complete</strong>':''}</td><td>${money(x.po.builderCost)}</td><td>${reservePO(x.po)?'From reserve':Number(cfg(x).subPct).toFixed(2)+'%'}</td><td>${M(billWork(x.key)?.allocations.reduce((n,a)=>n+a.amount,0)||0)}</td><td>${r?M(r.amount-r.balance)+' paid / '+M(r.balance)+' owed · '+paymentStatus(r.amount,r.balance):'Not complete'}</td><td>${ready?action('pay',JSON.stringify([x.key,r.person]),'Record payment'):r?'Paid':x.po.status==='Approved'?action('complete',x.key,'Work complete'):'Awaiting approval'}</td></tr>`;}).join('')}<tr><td colspan="4">${section.label} payout total</td><td>${M(lines.reduce((s,x)=>s+(billWork(x.key)?.allocations.reduce((n,a)=>n+a.amount,0)||0),0))}</td></tr></table>`;}}
+  page.innerHTML+=sections;
+  return;
+ }
+ if(mode==='inhouse')kind='In-house';page.innerHTML+=filters();const list=['inhouse','bills'].includes(mode)?billsReportRows().filter(r=>matches(r.w)):[];
  if(mode==='inhouse'){const people=[...new Set([...names,...list.map(r=>r.person)])];page.innerHTML+=`<table><tr><th>Employee</th><th>Earned in selected period</th><th>Balance left to pay</th></tr>${people.map(n=>`<tr><td>${E(n)}</td><td>${M(list.filter(r=>r.person===n).reduce((sum,r)=>sum+r.amount,0))}</td><td>${M(remainingToPay(list.filter(r=>r.person===n)))}</td></tr>`).join('')}</table>`;if(person&&!people.includes(person))person='';page.innerHTML+=select('person','Employee',[['','View all'],...people],person)+action('view-all-employees','','View all')+action('print-employee','',person?'Print employee breakdown':'Print all employee breakdowns')+(person?recordsTable(list.filter(r=>r.person===person)):people.map(n=>'<section class="jj-employee-breakdown"><h3>'+E(n)+' · '+M(remainingToPay(list.filter(r=>r.person===n)))+' left to pay</h3>'+recordsTable(list.filter(r=>r.person===n))+'</section>').join(''));return;}
  if(mode==='bills'){page.innerHTML+='<h3>Completed work · All teams</h3>'+recordsTable(list);return;}
+ const totals=paymentTotals();
  const awaiting=entries().filter(x=>x.po.status==='Approved'&&(!doc.work[x.key]||incomplete(x.key))&&(!job||String(x.p.id)===job));
  const subOptions=new Map();for(const x of awaiting){const a=closeoutAssignment(x);if(a.isSub)subOptions.set(a.company||'__unassigned__',a.names);}
  if(closeoutSub&&!subOptions.has(closeoutSub))closeoutSub='';
  if(kind!=='In-house')page.innerHTML+='<div class="toolbar">'+select('closeoutSub','Subcontractor',[['','All subcontractors'],...[...subOptions].sort((a,b)=>a[1].localeCompare(b[1]))],closeoutSub)+'</div>';
  const pending=awaiting.filter(x=>{const a=closeoutAssignment(x);return (kind==='Everyone'||(a.isSub?'Sub':'In-house')===kind)&&(!closeoutSub||(a.isSub&&(a.company||'__unassigned__')===closeoutSub));});
- page.innerHTML+=`<h3>Approved work awaiting completion</h3><p>Mark finished work complete to move it into In-house bills or Subs bills.</p>${groupedCloseout(pending,x=>x,items=>`<div class="table-wrap"><table>${items.map(x=>{const assigned=closeoutAssignment(x);return `<tr><td>${closeoutParentGroup(x)}${action('po-detail',x.key,getPOBaseTitle(x.po)+' · '+x.p.name+' · '+x.po.id)}<br>${E(x.p.name)} · ${E(getPOBaseTitle(x.po))}<div class="jj-po-owner">${assigned.isSub?'Sub':'In-house'}: ${E(assigned.names)}</div></td><td><strong>${hasBill(x.key)?'Partially Complete':'In progress'}</strong>${progressPaymentHTML(x)}${action('scope-print',x.key,'Print scope')}${action('complete',x.key,'Work complete')}${canApprovePO()?action('unapprove-edit',x.key,'Undo Approval'):''}</td></tr>`;}).join('')}</table></div>`,'closeout-pending')||'<p>No approved work awaiting completion matches these filters.</p>'}`;const partial=rows().filter(r=>{const t=ticketProgress(r.workId);return !incomplete(r.workId)&&t.paid>0&&t.remaining>0&&(!job||String(r.w.jobId)===String(job))&&(kind==='Everyone'||r.w.kind===kind)&&(!closeoutSub||(r.w.kind==='Sub'&&(r.companyId||'__unassigned__')===closeoutSub));});if(partial.length)page.innerHTML+='<h3>Completed work · Partially paid</h3>'+recordsTable(partial);}
+ page.innerHTML+=`<h3>Approved work awaiting completion</h3><p>Mark finished work complete to move it into In-house bills or Subs bills.</p>${groupedCloseout(pending,x=>x,items=>`<div class="table-wrap"><table>${items.map(x=>{const assigned=closeoutAssignment(x);return `<tr><td>${closeoutParentGroup(x)}${action('po-detail',x.key,getPOBaseTitle(x.po)+' · '+x.p.name+' · '+x.po.id)}<br>${E(x.p.name)} · ${E(getPOBaseTitle(x.po))}<div class="jj-po-owner">${assigned.isSub?'Sub':'In-house'}: ${E(assigned.names)}</div></td><td><strong>${hasBill(x.key)?'Partially Complete':'In progress'}</strong>${progressPaymentHTML(x,totals)}${action('scope-print',x.key,'Print scope')}${action('complete',x.key,'Work complete')}${canApprovePO()?action('unapprove-edit',x.key,'Undo Approval'):''}</td></tr>`;}).join('')}</table></div>`,'closeout-pending')||'<p>No approved work awaiting completion matches these filters.</p>'}`;
+ const partial=rows(totals).filter(r=>{
+  if((job&&String(r.w.jobId)!==String(job))||(kind!=='Everyone'&&r.w.kind!==kind)||incomplete(r.workId))return false;
+  if(closeoutSub&&(r.w.kind!=='Sub'||(r.companyId||'__unassigned__')!==closeoutSub))return false;
+  const t=ticketProgress(r.workId,totals);return t.paid>0&&t.remaining>0;
+ });if(partial.length)page.innerHTML+='<h3>Completed work · Partially paid</h3>'+recordsTable(partial);}
 
 let openingView=0,checkingView=false,viewReadFailed=false;
 let balanceRetryTimer=null,balanceRetryDelay=10000;
@@ -875,7 +908,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)void retry
 function viewLoadNotice(message,failed=false){
  let notice=page.querySelector('[data-ledger-load]');if(!notice){notice=document.createElement('div');notice.dataset.ledgerLoad='';notice.className='toolbar';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');page.prepend(notice)}
  notice.replaceChildren(document.createTextNode(message));
- if(failed){const retry=document.createElement('button');retry.className='btn';retry.textContent='Retry loading';retry.onclick=()=>open(mode);notice.append(' ',retry)}
+ if(failed){const retry=document.createElement('button');retry.className='btn';retry.textContent='Retry loading';retry.onclick=()=>open(mode,true);notice.append(' ',retry)}
  page.setAttribute('aria-busy',String(checkingView));
  if(checkingView||viewReadFailed)for(const control of page.querySelectorAll('button,input,select,textarea'))if(!control.closest('[data-ledger-load]')&&control.dataset.wp!=='back-po-splits')control.disabled=true;
 }
@@ -887,12 +920,12 @@ page.addEventListener('click',e=>{
  e.preventDefault();e.stopImmediatePropagation();toast(checkingView?'Checking the latest payment records…':'Retry loading before using these figures.');
 },true);
 page.addEventListener('submit',e=>{if(checkingView||viewReadFailed){e.preventDefault();e.stopImmediatePropagation();}},true);
-async function open(m){
+async function open(m,refresh=false){
  clearTimeout(balanceRetryTimer);balanceRetryDelay=10000;
- const request=++openingView;summaryReturnProjectId=selectedProject()?.id??null;mode=m;closeoutSub='';
+ const request=++openingView;mode=m;if(!refresh){summaryReturnProjectId=selectedProject()?.id??null;closeoutSub='';}
  if(window.innerWidth<=1180){if(typeof closeMobileSidebar==='function')closeMobileSidebar();if(typeof closeSidebarDrawer==='function')closeSidebarDrawer();}
  go('jj-workpay');page.classList.add('active');checkingView=true;viewReadFailed=false;
- if(doc)render();else page.innerHTML=summaryBackButton()+'<h2>'+E(m==='inhouse'?'In-house bills':m==='subs'?'Subs bills':'Job Closeout')+'</h2>';
+ if(doc){if(!refresh)render();}else page.innerHTML=summaryBackButton()+'<h2>'+E(m==='inhouse'?'In-house bills':m==='subs'?'Subs bills':'Job Closeout')+'</h2>';
  viewLoadNotice(doc?'Showing previously loaded records · checking the latest balances…':'Loading payment records…');
  try{await load();if(request!==openingView)return;checkingView=false;render();viewLoadNotice('Latest payment records loaded.');}
  catch(e){if(request!==openingView)return;checkingView=false;viewReadFailed=true;viewLoadNotice((doc?'Previously loaded records only. ':'')+'Balances unconfirmed. Retrying automatically. Printing and payments are paused.',true);scheduleBalanceRead();}
@@ -976,7 +1009,7 @@ function reserveRender(html,x){if(!reservePO(x.po))return html;const amount=x.pl
 const originalRenderPO=renderPO;
 renderPO=function(po,i){if(hasStagePlan(selectedProject(),po)){const p=selectedProject();return reserveRender(splitParentHTML(p,po),{p,po,plan:doc.stagePlans[key(p,po)]});}const x={p:selectedProject(),po,key:key(selectedProject(),po)};const config=cfg(x),displayPO={...po,splits:config.sub?[{name:doc?.companies[config.company]?.name||'',pct:100}]:config.splits};let html=originalRenderPO(displayPO,i);if(!config.sub){const pct=Number(config.housePct??60),amount=Math.round(cents(po.builderCost)*pct/100);html=html.replace(money(po.builderCost*.6)+'</b> base',M(amount)+'</b> base').replace(/<div class="alloc-grid">[\s\S]*?<div class="section-head"/,`<div class="alloc-grid"><div class="alloc"><span>Base Crew · ${pct.toFixed(2)}%</span><b>${M(amount)}</b></div><div class="alloc"><span>Touch-up · 5%</span><b>${M(Math.round(cents(po.builderCost)*.05))}</b></div><div class="alloc"><span>Reserve · ${(95-pct).toFixed(2)}%</span><b>${M(cents(po.builderCost)-amount-Math.round(cents(po.builderCost)*.05))}</b></div></div><div class="section-head"`);}const snapshot=doc?.work[x.key];const ownerNames=snapshot?snapshot.allocations.map(a=>a.person):config.sub?[doc?.companies?.[config.company]?.name||(config.company?'Connect Job Closeout to load company':'Unassigned')]:config.splits.filter(s=>s.name&&Number(s.pct)>0).map(s=>s.name);const ownerLabel=(snapshot?.kind==='Sub'||(!snapshot&&config.sub)?(po.material?'Supplier: ':'Sub: '):'Crew: ')+([...new Set(ownerNames)].join(' · ')||'Unassigned');html=html.replace('</h4>','</h4><div class="jj-po-owner">'+E(ownerLabel)+'</div>');if(po.status==='Approved')html=html.replace('class="card po ', 'class="card po jj-po-approved ');if((snapshot?.kind|| (config.sub?'Sub':'In-house'))==='Sub')html=html.replace('class="card po ', 'class="card po jj-po-sub ');if(config.sub){html=html.replace(/<div class="alloc-grid">[\s\S]*?<div class="section-head"/,`<div class="alloc-grid"><div class="alloc"><span>Sub · ${Number(config.subPct).toFixed(2)}% of builder cost</span><b>${M(alloc(x)[0].amount)}</b></div></div><div class="section-head"`).replace(money(po.builderCost*.6)+'</b> base',M(alloc(x)[0].amount)+'</b> sub payout');}const completed=doc?.work[x.key];if(completed){html=html.replace(/<div class="split-grid"[\s\S]*?<div class="approval-trail">/, '<div class="approval-trail">');}else if(doc||po.status==='Approved'){html=html.replace(/<div class="split-grid"[\s\S]*?<div class="approval-trail">/,'<div class="approval-trail">');}const splitReason=po.status!=='Draft'?'Undo Approval before splitting this P.O.':doc&&ledgerHistoryFor(doc,x.key)?'This P.O. has work or payment history and cannot be split.':'';const splitButton='<div class="jj-stage-crew-actions">'+(splitReason?'<button class="btn" disabled>Split line</button><small>'+E(splitReason)+'</small>':action('stage-split',x.key,'Split line'))+'</div>';return payoutHeaderHTML(reserveRender(html.replace('<div class="approval-trail">',((doc||po.status==='Approved')?controls(x):'<p>'+action('connect','','Connect Job Closeout')+'</p>')+'<div class="approval-trail">').replace('<div class="po-actions">','<div class="po-actions">'+splitButton),x),po,payoutBudget(x));};
 const originalBuildNav=buildNav;buildNav=function(){originalBuildNav();topNav.insertAdjacentHTML('beforeend',`<button data-wp="open" data-value="work"><span class="nav-icon">$</span><span>Job Closeout</span></button>`);};
-const originalRenderAll=renderAll;renderAll=function(){originalRenderAll();if(doc&&page.classList.contains('active')&&!dialog.open)render();};
+const originalRenderAll=renderAll;renderAll=function(){originalRenderAll();if(doc&&page.classList.contains('active')&&!dialog.open&&!checkingView&&!viewReadFailed)render();};
 const originalRenderHub=renderPayByLine;renderPayByLine=function(){originalRenderHub();if(document.getElementById('paybyline')?.classList.contains('active')&&poHubView==='splits')ensurePOPayouts();refreshPOToggleLabels();refreshPOPayoutSummary();const nav=document.querySelector('#paybyline .po-hub-nav');if(nav&&poHubView==='splits'){nav.outerHTML=workflowPath('pos')+'<div class="toolbar"><button type="button" class="btn btn-light" data-po-toggle onclick="toggleAllPOCards()">Expand P.O.s</button><button type="button" class="btn btn-light" data-parent-toggle onclick="toggleAllPOParentGroups()">Collapse Parent Groups</button></div>';refreshPOToggleLabels();}};
 function lockedSelected(){return selectedPOs().some(po=>hasStagePlan(selectedProject(),po)||doc?.work[key(selectedProject(),po)]);}
 for(const name of ['updateSplit','confirmDeletePO']){const orig=window[name];window[name]=function(i,...args){if(!doc)return alert('Connect Job Closeout before editing P.O.s.');if(hasStagePlan(selectedProject(),selectedProject().pos[i])||doc?.work[key(selectedProject(),selectedProject().pos[i])]||(name==='updateSplit'&&selectedProject().pos[i]?.status==='Approved')){alert('This P.O. has completed work recorded. Its original split and payment history are protected.');return;}return orig(i,...args);};}
@@ -1077,7 +1110,7 @@ document.addEventListener('keydown',e=>{if(e.target.matches('[data-wp="stage-qui
 document.addEventListener('click',async event=>{const b=event.target.closest('[data-wp]');if(!b)return;let a=b.dataset.wp;const v=b.dataset.value;if(crewNameDrafts.size&&!await flushCrewNames())return;if(a==='print-subs')a='print-subs-detail';else if(a==='print-sub')a='print-sub-detail';try{
  if(!['stage-crew-add','stage-crew-remove','stage-cancel','stage-retry','stage-approve'].includes(a)&&document.querySelector('[data-form="stage-edit"][data-saved="false"]')){if(!await flushEdits())return;}
 
- if(a==='back-po-splits'){const p=(state.projects||[]).find(p=>String(p.id)===String(summaryReturnProjectId))||selectedProject();if(p)openProjectPOHub(p.id,'splits');else go('paybyline');return;}if(a==='export'){await load();const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),revision,document:doc},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='JJ-Work-Pay-'+today()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;}if(a==='close'){if(busy){toast('Saving — please keep this window open.');return;}return dialog.close();}if(a==='print'){if(['work','inhouse','subs','bills'].includes(mode)&&page.classList.contains('active'))chooseCloseoutPrint();else{prepareWorkPayPrint();printPreparedWorkPay();}return;}if(a==='open')return open(v);if(a==='mode'){mode=v;person='';closeoutSub='';kind='Everyone';render();return;}if(a==='connect'){await load();renderPayByLine();return;}if(a==='refresh'){await load();render();renderPayByLine();return;}
+ if(a==='back-po-splits'){const p=(state.projects||[]).find(p=>String(p.id)===String(summaryReturnProjectId))||selectedProject();if(p)openProjectPOHub(p.id,'splits');else go('paybyline');return;}if(a==='export'){await load();const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),revision,document:doc},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='JJ-Work-Pay-'+today()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;}if(a==='close'){if(busy){toast('Saving — please keep this window open.');return;}return dialog.close();}if(a==='print'){if(['work','inhouse','subs','bills'].includes(mode)&&page.classList.contains('active'))chooseCloseoutPrint();else{prepareWorkPayPrint();printPreparedWorkPay();}return;}if(a==='open')return open(v);if(a==='mode'){mode=v;person='';closeoutSub='';kind='Everyone';render();return;}if(a==='connect'){await load();renderPayByLine();return;}if(a==='refresh'){await open(mode,true);if(!viewReadFailed&&!checkingView)renderPayByLine();return;}
  if(a==='stage-crew-add'||a==='stage-crew-remove'){let form=b.closest('[data-form="stage-edit"]');if(!form){stageEditor(v);form=[...document.querySelectorAll('[data-form="stage-edit"]')].find(f=>f.dataset.key===v);if(!form)return;}const crew=readStageCrew(form),n=crew.length+(a==='stage-crew-add'?1:-1);if(n<1||n>4)return;const part=Math.floor(10000/n),next=Array.from({length:n},(_,i)=>({name:crew[i]?.name||names.find(name=>!crew.some(c=>c.name===name))||names[0],pct:(part+(i===n-1?10000-part*n:0))/100}));form.querySelector('[data-stage-crew]').innerHTML=stageCrewHTML(next,cents(form.elements.stageBudget.value));refreshCrewTotal(form);scheduleStageAutosave(form);return;}
  if(a==='stage-toggle'){for(const f of document.querySelectorAll('[data-form="stage-edit"]'))rememberStageForm(f);collapsedSplitPOs.has(v)?collapsedSplitPOs.delete(v):collapsedSplitPOs.add(v);renderPayByLine();return;}
  if(a==='stage-split'){await createSplitLine(v);return;}if(a==='stage-unsplit'){await undoSplitLine(v);return;}

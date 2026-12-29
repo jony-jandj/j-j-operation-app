@@ -311,7 +311,7 @@
     const result=originalQueueCloudSave.apply(this,arguments);
     if(cloudApplying) return result;
     const base=cloudBaseState ?? window.JJLocalBackup?.recovery?.()?.base;
-    if(cloudSaveQueued || (!cloudLoadedForUser && (!base || !cloudValuesEqual(sharedCloudState(state),base)))){
+    if(cloudSaveQueued || (!cloudLoadedForUser && (!base || !matchesSharedState(state,base)))){
       if(!cloudLoadedForUser)cloudSaveQueued=true;
       markPending();
       queueSnapshot(true,state,base);
@@ -325,7 +325,7 @@
       return await originalPushCloudState.apply(this, arguments);
     } finally {
       const pending = !!cloudSaveQueued || !cloudBaseState
-        || !cloudValuesEqual(sharedCloudState(state), cloudBaseState);
+        || !matchesSharedState(state, cloudBaseState);
       if (pending) markPending(); else clearPending();
       queueSnapshot(pending, state, cloudBaseState);
       flushSnapshot().catch(warnStorage);
@@ -339,13 +339,13 @@
     try{
       await originalLoadCloudState.apply(this,args);
     }catch(error){
-      const networkFailure=!navigator.onLine||/timed out|timeout|network|failed to fetch|fetch failed|load failed|offline|connection interrupted/i.test(String(error?.message||error));
+      const networkFailure=cloudConnectionError(error);
       if(login!==cloudLoginUser||!Array.isArray(state?.projects)||!state.projects.length||!networkFailure)throw error;
       // The failed read did not apply a remote snapshot. Keep the latest editor
       // state, including changes made while waiting, and its original merge base.
       reconnectNeeded=true;
       const baseline=cloudBaseState ?? window.JJLocalBackup?.recovery?.()?.base;
-      const pending=!!cloudSaveQueued || !baseline || !cloudValuesEqual(sharedCloudState(state),baseline);
+      const pending=!!cloudSaveQueued || !baseline || !matchesSharedState(state,baseline);
       persistStateLocally();
       if(pending){cloudSaveQueued=true;markPending();}
       queueSnapshot(pending,state,baseline);
@@ -361,8 +361,13 @@
     if(!pending)setCloudStatus('Live','saved');
   }
   loadCloudState = function(...args){
-    if(!loadFlight)loadFlight=loadWithRecovery.apply(this,args).finally(()=>{loadFlight=null});
-    return loadFlight;
+    const login=cloudLoginUser,client=cloudClient;
+    if(!loadFlight||loadFlight.login!==login||loadFlight.client!==client){
+      const active={login,client};
+      loadFlight=active;
+      active.promise=loadWithRecovery.apply(this,args).finally(()=>{if(loadFlight===active)loadFlight=null;});
+    }
+    return loadFlight.promise;
   };
 
   let retryInFlight=false;
@@ -376,6 +381,7 @@
         catch (error) { console.warn('J&J cloud reconnect failed:', error); return; }
         if(!cloudLoadedForUser)return;
         if(window.JJAutomaticSync)JJAutomaticSync.repaint(()=>renderAll());else renderAll();
+        window.dispatchEvent(new CustomEvent('jj-staff-jobs-ready'));
         // The primary loader schedules any remaining edits after merging.
         return;
       }

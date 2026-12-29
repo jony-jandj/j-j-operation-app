@@ -4642,7 +4642,8 @@ body.topbar-collapsed .operations-app > .sidebar{top:0;min-height:100vh}
 
     <button class="btn btn-gold" style="width:100%;margin-top:10px" onclick="cloudSignIn()">Sign In</button>
     <button class="link-button reset-password-link" onclick="requestPasswordReset()">Create / Reset Password</button>
-    <div id="cloudLoginMessage" class="cloud-login-message"></div>
+    <div id="cloudLoginMessage" class="cloud-login-message" role="status"></div>
+    <button id="jj-retry-connect" class="btn btn-light" hidden onclick="retryStaffConnection(this)">Retry connection</button>
 
     
   </div>
@@ -6173,7 +6174,7 @@ async function restoreMissingJob(project) {
   const idle=()=>actor && client && version && navigator.onLine && actor===cloudLoadedForUser &&
     client===cloudClient && !cloudAccountChanged && !cloudSaveInFlight && !cloudSaveQueued &&
     !cloudApplying && !cloudPollInFlight && !cloudEditorActive() && !window.JJRequestWorkSaveGuard?.() &&
-    baseline===cloudBaseState && version===cloudLastRemoteVersion && cloudValuesEqual(sharedCloudState(state),baseline);
+    baseline===cloudBaseState && version===cloudLastRemoteVersion && matchesSharedState(state,baseline);
   let locked=false, written=false;
   try {
     if(!idle())throw Error('Finish open edits and use Sync now before restoring a job.');
@@ -6195,10 +6196,10 @@ async function restoreMissingJob(project) {
     written=true;
     const check=await cloudStateRequest(client.from('app_state').select('state,updated_at').eq('org_id',CLOUD_ORG_ID)
       .eq('updated_at',receipt.data.updated_at).maybeSingle(),'Verify saved cloud data',60000);
-    if(check.error || !check.data || !cloudValuesEqual(sharedCloudState(check.data.state),next))
+    if(check.error || !check.data || !matchesSharedState(check.data.state,next))
       throw Error('The restored job needs verification. Use Sync now and check the job list before retrying.');
     if(actor!==cloudLoadedForUser || client!==cloudClient || cloudAccountChanged || version!==cloudLastRemoteVersion ||
-      cloudSaveQueued || cloudEditorActive() || !cloudValuesEqual(sharedCloudState(state),baseline))
+      cloudSaveQueued || cloudEditorActive() || !matchesSharedState(state,baseline))
       throw Error('Job saved. Finish your edits and use Sync now to load it.');
     applySharedState(cloneCloudValue(next));
     cloudBaseState=next;
@@ -6301,13 +6302,40 @@ function applySharedState(next){
   window.JJAutomaticSync?.observe(state);
 }
 
+// Compare the JSON data in place. Avoid sorting, serializing and copying
+// every embedded photo just to tell whether an edit changed the job list.
 function cloudValuesEqual(a,b){
-  const stable=value=>{
-    if(Array.isArray(value)) return value.map(stable);
-    if(value && typeof value==='object') return Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])]));
-    return value;
-  };
-  return JSON.stringify(stable(a))===JSON.stringify(stable(b));
+  if(a===b)return true;
+  if(a===null || b===null || typeof a!=='object' || typeof b!=='object'){
+    // Only non-finite numbers normalize to null in the JSON wire format.
+    return (a===null || (typeof a==='number'&&!Number.isFinite(a))) &&
+           (b===null || (typeof b==='number'&&!Number.isFinite(b)));
+  }
+  if(Array.isArray(a)!==Array.isArray(b))return false;
+  if(Array.isArray(a)){
+    if(a.length!==b.length)return false;
+    for(let i=0;i<a.length;i++)if(!cloudValuesEqual(a[i]??null,b[i]??null))return false;
+    return true;
+  }
+  for(const key of Object.keys(a))if(!cloudValuesEqual(a[key],Object.hasOwn(b,key)?b[key]:undefined))return false;
+  for(const key of Object.keys(b))if(!Object.hasOwn(a,key)&&b[key]!==undefined)return false;
+  return true;
+}
+function matchesSharedState(source,expected){
+  const {currentUser,selectedProjectId,...shared}=source;
+  return cloudValuesEqual(shared,expected);
+}
+function validateJobRead(row){
+  if(!row?.state?.projects?.length || !cloudVersionStamp(row.updated_at))throw Error('The job list is incomplete. Keeping your device copy.');
+  // Check IDs and child collections without treating this as a proposed deletion.
+  JJCheckJobSave({projects:[]},row.state);
+}
+function cloudConnectionError(error){
+  const code=String(error?.code||'');
+  const message=String(error?.message||error);
+  if(['401','403'].includes(String(error?.status)) || /^(28|42501|PGRST30)/.test(code))return false;
+  return !navigator.onLine || /^(08...|57P0[1-3]|53300|PGRST00[0-3])$/.test(code)
+    || /timed out|timeout|network|failed to fetch|fetch failed|load failed|offline|connection (interrupted|refused|reset)|service unavailable|bad gateway|\b(?:50[0234]|52[0-4])\b/i.test([error?.status,code,message].join(' '));
 }
 
 // Merge at the field/item level so a remote edit to another P.O. or project is
@@ -6425,7 +6453,7 @@ function setCloudStatus(label,kind='local'){
   const needsReview=globalThis.JJSaveConflicts?.hasPending();
   if(cloudAccountChanged&&!needsReview){label='Sign-in changed · edits kept on this device';kind='offline';}
   el.textContent=needsReview?'Save paused · review':label;
-  el.title=needsReview?'This save would remove records. Click for recovery options.':label;
+  el.title=needsReview?'Save needs review. Click for recovery options.':label;
   el.className=`cloud-status ${needsReview?'offline':kind}`;
   if(needsReview){el.setAttribute('role','button');el.tabIndex=0;el.onclick=()=>globalThis.JJSaveConflicts.review();el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();globalThis.JJSaveConflicts.review();}};}
   else{el.removeAttribute('role');el.removeAttribute('tabindex');el.onclick=null;el.onkeydown=null;}
@@ -6472,6 +6500,9 @@ async function disconnectCloud(){
 
 let localPhotoBackupRestored=false;
 async function initCloud(forceLogin=false){
+  if(!window.JJStaffJobSync || !window.JJAutomaticSync || !window.JJCheckJobSave || !window.JJSaveRecovery || !window.JJLocalBackup || !window.JJSelectionPhotos){
+    throw Error('Some app files could not load. Reopen the app when connected. Do not clear site data.');
+  }
   if(!localPhotoBackupRestored){
     await JJLocalBackup.ready;
     const saved=JJLocalBackup.read();
@@ -6545,6 +6576,7 @@ async function initCloud(forceLogin=false){
   }
 
   if(!session){
+    if(sessionError)throw sessionError;
     document.getElementById('loginOverlay')?.classList.add('hidden');
     document.getElementById('passwordResetOverlay')?.classList.add('hidden');
     document.getElementById('cloudLoginOverlay')?.classList.remove('hidden');
@@ -6690,7 +6722,32 @@ async function completePasswordReset(){
   }
 }
 
+async function retryStaffConnection(button){
+  if(signingIn)return;
+  signingIn=true;
+  const msg=document.getElementById('cloudLoginMessage');
+  button.disabled=true;
+  if(msg)msg.textContent='Reconnecting…';
+  try{
+    if(!cloudClient)await initCloud();
+    else{
+      const result=await cloudSaveStep(cloudClient.auth.getSession(),'Reconnect sign-in');
+      if(result.error)throw result.error;
+      if(result.data?.session?.user)await finishCloudLogin(result.data.session.user);
+    }
+    button.hidden=true;
+    if(msg)msg.textContent=cloudLoadedForUser?'':'Please sign in to continue.';
+  }catch(error){
+    if(msg)msg.textContent=cloudConnectionError(error)?'The service is still unavailable. Please retry shortly.':error.message;
+  }finally{button.disabled=false;signingIn=false;}
+}
+let signingIn=false;
 async function cloudSignIn(){
+  if(signingIn)return;
+  signingIn=true;
+  try{await staffSignIn();}finally{signingIn=false;}
+}
+async function staffSignIn(){
   if(!cloudClient){
     try{ await initCloud(); }catch(err){
       document.getElementById('cloudLoginMessage').textContent=err.message||'Could not connect.';
@@ -6710,14 +6767,16 @@ async function cloudSignIn(){
   if(msg) msg.textContent='Signing in…';
 
   try{
-    const {data,error}=await cloudClient.auth.signInWithPassword({email,password});
+    const {data,error}=await cloudSaveStep(cloudClient.auth.signInWithPassword({email,password}),'Sign in');
     if(error) throw error;
     if(!data?.user) throw new Error('Sign-in did not return an account. Please retry.');
     await finishCloudLogin(data.user);
     if(msg) msg.textContent='';
   }catch(error){
     document.getElementById('cloudLoginOverlay')?.classList.remove('hidden');
-    if(msg) msg.textContent=error.message||'Could not load the test app. Please try again.';
+    const retry=document.getElementById('jj-retry-connect');
+    if(retry)retry.hidden=!cloudConnectionError(error);
+    if(msg) msg.textContent=cloudConnectionError(error)?'The service is taking too long. Please try signing in again shortly.':error.message||'Could not load jobs. Please try again.';
     setCloudStatus('Sign-in incomplete','offline');
   }
 }
@@ -6835,6 +6894,7 @@ async function loadCloudState(){
 
   if(cloudLoginUser!==loginAtStart) throw Error('Sign-in changed while loading.');
   if(data?.state && Array.isArray(data.state.projects)){
+    validateJobRead(data);
     cloudApplying=true;
     try{
 
@@ -6855,7 +6915,7 @@ async function loadCloudState(){
     ensurePreconData();
     cloudBaseState=remotePhotoBaseline;
     persistStateLocally();
-    cloudSaveQueued=!!restoredPhotos || !cloudValuesEqual(sharedCloudState(state),remotePhotoBaseline);
+    cloudSaveQueued=!!restoredPhotos || !matchesSharedState(state,remotePhotoBaseline);
     cloudRetryCount=0;
     }finally{cloudApplying=false;}
     cloudLastRemoteAt=Date.parse(data.updated_at||0)||Date.now();
@@ -6901,7 +6961,7 @@ async function pollCloudState(){
       .eq('org_id',CLOUD_ORG_ID)
       .maybeSingle(),'Refresh cloud data');
     if(error) throw error;
-    if(!Array.isArray(incoming?.state?.projects)) throw Error('The job list is incomplete.');
+    validateJobRead(incoming);
     if(pollingUser!==cloudLoadedForUser || cloudAccountChanged || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return false;
     const incomingAt=Date.parse(incoming.updated_at||0)||0;
     if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)){
@@ -6909,7 +6969,6 @@ async function pollCloudState(){
       return true;
     }
 
-    cloudLastRemoteAt=incomingAt;cloudLastRemoteVersion=incoming.updated_at||null;
     cloudApplying=true;
     const currentLocalUser=state.currentUser;
     const localShared=sharedCloudState(state);
@@ -6923,14 +6982,15 @@ async function pollCloudState(){
     ensureUserData();
     ensurePreconData();
     cloudBaseState=hasConflicts?mergeBase:remoteShared;
-    if(hasConflicts) cloudLastRemoteAt=0;
+    cloudLastRemoteAt=hasConflicts?0:incomingAt;
+    cloudLastRemoteVersion=incoming.updated_at;
     persistStateLocally();
     cloudApplying=false;
+    if(!matchesSharedState(state,remoteShared))queueCloudSave();
     renderAll();
     buildNav();
     syncUserSelector();
-    setCloudStatus('Live','saved');
-    if(!cloudValuesEqual(sharedCloudState(state),remoteShared)) queueCloudSave();
+    if(!cloudSaveQueued)setCloudStatus('Live','saved');
     return !cloudSaveQueued;
   }catch(error){
     cloudApplying=false;
@@ -6961,44 +7021,11 @@ function subscribeCloudState(){
         filter:`org_id=eq.${CLOUD_ORG_ID}`
       },
       payload=>{
-        const incoming=payload.new;
-        if(!cloudLoadedForUser || cloudAccountChanged || !Array.isArray(incoming?.state?.projects) || cloudSaveInFlight || cloudSaveQueued || cloudEditorActive()) return;
-
-        const incomingAt=Date.parse(incoming.updated_at||0)||Date.now();
-        if(cloudVersionStamp(incoming.updated_at)<=cloudVersionStamp(cloudLastRemoteVersion)||(!cloudLastRemoteVersion&&incomingAt<=cloudLastRemoteAt)) return;
-
-        cloudLastRemoteAt=incomingAt;cloudLastRemoteVersion=incoming.updated_at||null;
-        cloudApplying=true;
-
-        const currentLocalUser=state.currentUser;
-        const localShared=sharedCloudState(state);
-        const remoteShared=sharedCloudState(incoming.state);
-    const mergeBase=cloudBaseState;
-    const hasConflicts=!!(mergeBase&&globalThis.JJSaveConflicts&&!globalThis.JJSaveConflicts.check(mergeBase,localShared,remoteShared));
-        const merged=cloudBaseState
-          ? mergeCloudValues(cloudBaseState,localShared,remoteShared,{remoteAt:incomingAt})
-          : remoteShared;
-        JJSelectionPhotos.recover(merged,state);
-    applySharedState(merged);
-
-        // Shared project data is global, but "who am I" is device/session-specific.
-        if(USERS.some(u=>u.name===currentLocalUser)) state.currentUser=currentLocalUser;
-
-        ensureUserData();
-        ensurePreconData();
-        cloudBaseState=hasConflicts?mergeBase:remoteShared;
-    if(hasConflicts) cloudLastRemoteAt=0;
-        persistStateLocally();
-        cloudApplying=false;
-
-        renderAll();
-        buildNav();
-        syncUserSelector();
-        setCloudStatus('Live','saved');
-
-        // If local edits were merged with this remote update, send the merged
-        // result back so the other browser receives both people’s changes.
-        if(!cloudValuesEqual(sharedCloudState(state),remoteShared)) queueCloudSave();
+        // Realtime may omit large fields. Use only its revision as a wake-up
+        // signal, then take the same validated, bounded path as a manual check.
+        const stamp=cloudVersionStamp(payload.new?.updated_at);
+        if(stamp && stamp<=cloudVersionStamp(cloudLastRemoteVersion))return;
+        void pollCloudState();
       }
     )
     .subscribe(status=>{
@@ -7029,7 +7056,7 @@ function subscribeCloudState(){
 
 function queueCloudSave(){
   if(cloudApplying || !cloudClient || !cloudLoadedForUser || cloudAccountChanged) return;
-  if(!cloudSaveInFlight && !cloudSaveQueued && cloudRetryCount===0 && cloudBaseState && cloudValuesEqual(sharedCloudState(state),cloudBaseState)){
+  if(!cloudSaveInFlight && !cloudSaveQueued && cloudRetryCount===0 && cloudBaseState && matchesSharedState(state,cloudBaseState)){
     clearTimeout(cloudSaveTimer);cloudSaveQueued=false;return;
   }
   cloudSaveQueued=true;
@@ -7040,6 +7067,38 @@ function queueCloudSave(){
   if(globalThis.JJSaveConflicts?.hasPending()){setCloudStatus('Review changes to finish saving','offline');return;}
   setCloudStatus('Saving…','saving');
   cloudSaveTimer=setTimeout(pushCloudState,450);
+}
+
+let changeSaveUnavailable=false;
+async function writeCloudChanges(row,before,version){
+  if(!version || !before?.projects?.length)throw Error('No confirmed job version. Save stopped.');
+  const {projects,...shared}=row.state;
+  // Only patch existing jobs in matching slots. Creation, deletion and
+  // reordering stay on the original version-checked path.
+  if(!changeSaveUnavailable && cloudClient.rpc &&
+     projects.length===before.projects.length &&
+     projects.every((p,i)=>p.id===before.projects[i].id && Object.keys(before.projects[i]).every(k=>Object.hasOwn(p,k))) &&
+     Object.keys(before).every(k=>k==='projects'||Object.hasOwn(shared,k))){
+    const changes=[];
+    projects.forEach((project,index)=>{
+      if(!cloudValuesEqual(project,before.projects[index]))changes.push({index,project});
+    });
+    // Rebuilding a large database document for each slot adds memory
+    // pressure. Use the original single update for multi-job batches.
+    if(changes.length<=1){
+      const result=await cloudStateRequest(cloudClient.rpc('jj_staff_save_changes',{
+        p_expected_version:version,p_next_version:row.updated_at,p_changes:changes,p_shared:shared
+      }),'Save cloud data',45000);
+      // PGRST202 means the function was never called. A timeout or any
+      // ambiguous result must go through the read-before-retry path instead.
+      if(result?.error?.code!=='PGRST202')return result;
+      changeSaveUnavailable=true;
+      if(cloudAccountChanged||row.updated_by!==cloudLoadedForUser)throw Error('Sign-in changed before saving.');
+    }
+  }
+  const query=cloudClient.from('app_state').update(row).eq('org_id',CLOUD_ORG_ID)
+    .eq('updated_at',version).select('updated_at').maybeSingle();
+  return cloudStateRequest(query,'Save cloud data',45000);
 }
 
 async function pushCloudState(){
@@ -7086,6 +7145,7 @@ async function pushCloudState(){
       const result=await cloudStateRequest(cloudClient.from('app_state')
         .select('state,updated_at').eq('org_id',CLOUD_ORG_ID).maybeSingle(),'Read latest cloud data');
       if(result.error)throw result.error;latest=result.data;
+      validateJobRead(latest);
     }
     if(!latest?.state || !Array.isArray(latest.state.projects)){throw new Error('Live data is missing or invalid. Saving is blocked.');}
 
@@ -7127,42 +7187,42 @@ async function pushCloudState(){
     if(cloudValuesEqual(latestShared,sentState)){
       saved=latest;
     }else{
-    let write=cloudClient.from('app_state');
-    if(latest){
-      write=write.update(row).eq('org_id',CLOUD_ORG_ID);
-      write=latest.updated_at==null?write.is('updated_at',null):write.eq('updated_at',latest.updated_at);
-    }else{
-      throw new Error('Creating replacement live data is disabled.');
-    }
-    // Return only the version from the write transaction. Read back the exact
-    // version separately so photo serialization cannot prolong that transaction.
-    const {data:receipt,error}=await cloudStateRequest(write.select('updated_at').maybeSingle(),'Save cloud data',45000);
+    const receiptResult=await writeCloudChanges(row,latestShared,latest.updated_at);
+    const {data:receipt,error}=receiptResult;
     if(error) throw error;
     if(savingUser!==cloudLoadedForUser)return;
-    if(!receipt) throw new Error('Another device saved changes. Retrying your pending changes.');
+    if(!cloudVersionStamp(receipt?.updated_at)) throw new Error('Save receipt missing. Checking again.');
     const verification=await cloudStateRequest(cloudClient.from('app_state')
       .select('state,updated_at').eq('org_id',CLOUD_ORG_ID)
       .eq('updated_at',receipt.updated_at).maybeSingle(),'Verify saved cloud data',45000);
     if(verification.error) throw verification.error;
     saved=verification.data;
-    if(!saved) throw new Error('Another device saved while verifying. Retrying your pending changes.');
+    if(!saved || cloudVersionStamp(saved.updated_at)!==cloudVersionStamp(receipt.updated_at)) throw new Error('Another device saved while verifying. Retrying your pending changes.');
+    validateJobRead(saved);
     }
     if(savingUser!==cloudLoadedForUser)return;
     // Database validation must not silently turn an approval back into Draft.
-    if(saved!==latest && !cloudValuesEqual(sharedCloudState(saved.state),sentState)){
-      throw new Error('Cloud validation changed the save. Your changes remain on this device; check the P.O. approval database update.');
+    if(saved!==latest && !matchesSharedState(saved.state,sentState)){
+      const error=new Error('The server returned different data. Your edits are on this device. Review the changes before saving again.');
+      error.code='JJ_VERIFY_MISMATCH';throw error;
     }
     cloudAccountChanged=false;
     cloudBaseState=sentState;
     cloudLastRemoteAt=Date.parse(saved.updated_at)||Date.parse(now);cloudLastRemoteVersion=saved.updated_at||now;
     cloudRetryCount=0;
-    cloudSaveQueued=!cloudValuesEqual(sharedCloudState(state),sentState);
+    cloudSaveQueued=!matchesSharedState(state,sentState);
     if(!cloudSaveQueued)cancelSelectionNotesCheckpoint();
     persistStateLocally();
     setCloudStatus(cloudSaveQueued?'Saving…':'Saved',cloudSaveQueued?'saving':'saved');
   }catch(err){
     if(savingUser!==cloudLoadedForUser)return;
     console.error('Cloud save failed',err);
+    if(err.code==='JJ_VERIFY_MISMATCH'){
+      cloudSaveQueued=true;cloudRetryCount=4;
+      globalThis.JJSaveConflicts?.pause?.(err.message);
+      setCloudStatus('Save paused · review changes','offline');
+      toast(err.message);return;
+    }
     if(['JJ001','JJ002'].includes(err.code)){
       cloudSaveQueued=true;cloudRetryCount=4;clearTimeout(cloudSaveTimer);cloudSaveTimer=null;
       globalThis.JJSaveConflicts?.pause?.(err.message);
@@ -7177,7 +7237,7 @@ async function pushCloudState(){
     cloudRetryCount+=1;
     cloudSaveQueued=true;
     clearTimeout(cloudSaveTimer);
-    const slow=/timed out|timeout|network|failed to fetch|fetch failed|load failed|connection/i.test(String(err?.message||err));
+    const slow=cloudConnectionError(err);
     setCloudStatus(slow?'Server not responding · retrying save':'Save not confirmed · retrying','offline');
     cloudSaveTimer=setTimeout(pushCloudState,Math.min(30000,750*2**Math.min(cloudRetryCount-1,6)));
 
@@ -11084,6 +11144,12 @@ renderAll();
 syncUserSelector();
 restoreLayoutPreferences();
 
+</script>
+<!-- Install verified reads, merge guards and offline recovery before sign-in. -->
+<script src="staff-job-sync.js?v=20261229-sync-v1"></script>
+<script src="save-conflicts.js?v=20261217-selection-notes"></script>
+<script src="selection-group-rules.js?v=20261229-sync-v1"></script>
+<script>
 // QR links are rendered by selections-metadata.js?v=20261111-multiple after the app shell loads.
 // Keeping the legacy renderer out of this path prevents two H.O. overlays from
 // competing with each other during startup.
@@ -11134,7 +11200,9 @@ restoreLayoutPreferences();
     }else{
       document.getElementById('cloudLoginOverlay')?.classList.remove('hidden');
       const msg=document.getElementById('cloudLoginMessage');
-      if(msg) msg.textContent='J&J Cloud could not start: ' + detail;
+      if(msg)msg.textContent=cloudConnectionError(err)?'The service is not responding. Check your connection and retry.':detail;
+      const retry=document.getElementById('jj-retry-connect');
+      if(retry)retry.hidden=false;
     }
   }
 })();
@@ -11178,8 +11246,8 @@ document.addEventListener('click',function(e){
   }
 });
 </script>
-<script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script><script src="staff-job-sync.js?v=20261214-sync-recovery"></script>
-<script src="save-conflicts.js?v=20261217-selection-notes"></script><script src="selection-group-rules.js?v=20261214-sync-recovery"></script><script src="selection-copy.js?v=20261217-selection-notes"></script></body>
+<script src="ical.js"></script><script src="calendar-engine.js?v=20260924-event-details"></script><script src="redesign.js?v=20261103-board"></script>
+<script src="selection-copy.js?v=20261217-selection-notes"></script></body>
 <script src="selection-editor-guard.js?v=20261126-editor-safety"></script><script src="selection-photo-recovery.js?v=20261201-selection-clarity"></script><script src="homeowner-photo-viewer.js?v=20261201-contractor-photo"></script></html>
 
 <script>
@@ -11193,14 +11261,14 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 
 <style>.estimate-buildertrend .col-description{min-width:380px;width:380px}.estimate-buildertrend .col-description textarea{height:84px!important;min-height:84px!important;max-height:84px!important;overflow:auto!important;resize:none!important}.estimate-buildertrend th{position:sticky;top:0;background:#edf1f6}.estimate-buildertrend tbody tr:nth-child(even){background:#f8fafc}</style>
 <script src="estimate-full-parser.js"></script>
-<script src="work-pay.js?v=20261214-sync-recovery"></script>
+<script src="work-pay.js?v=20261229-sync-v1"></script>
 
 <script src="parity-features.js"></script>
 <link rel="stylesheet" href="parity-features.css">
 
 <script src="selections-navigation.js?v=20261021-reorder-mode"></script>
 
-<link rel="stylesheet" href="request-work.css?v=20261201-card-preview"><script src="request-work.js?v=20261221-group-alerts-v1"></script>
+<link rel="stylesheet" href="request-work.css?v=20261201-card-preview"><script src="request-work.js?v=20261229-sync-v1"></script>
 
 <script src="./request-work-push.js"></script>
 
@@ -11208,5 +11276,5 @@ document.querySelector('.brand')?.addEventListener('keydown',e=>{
 <script src="staff-favorites.js?v=20261214-sync-recovery"></script>
 
 <script src="whole-number-controls.js?v=20261104"></script>
-<script src="save-before-refresh.js?v=20261217-group-notes"></script>
+<script src="save-before-refresh.js?v=20261229-sync-v1"></script>
 <script src="operations-backup.js?v=20261217-group-notes"></script>

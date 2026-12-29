@@ -3,12 +3,13 @@
  let syncing=null,reloadFlight=null,reloading=false,updateTimer=null;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const editorOpen=()=>!!document.querySelector('dialog[open] form,.selection-modal-backdrop.open')||!!window.JJRequestWorkSaveGuard?.()||!!window.JJGroupNotes?.pending?.();
- function pending(){try{return !!(cloudSaveInFlight||cloudSaveQueued||window.JJTestWorkPay?.hasPendingEdits?.()||editorOpen()||cloudBaseState&&!cloudValuesEqual(sharedCloudState(state),cloudBaseState));}catch{return true;}}
+ function pending(){try{return !!(cloudSaveInFlight||cloudSaveQueued||window.JJTestWorkPay?.hasPendingEdits?.()||editorOpen()||cloudBaseState&&!matchesSharedState(state,cloudBaseState));}catch{return true;}}
  async function syncNow(){
   const button=document.getElementById('jj-save-refresh');
   const field=document.activeElement;if(['INPUT','TEXTAREA','SELECT'].includes(field?.tagName))field.blur();
   if(button){button.disabled=true;button.textContent='Syncing…';}
   try{
+   if(window.JJSaveConflicts?.hasPending()){window.JJSaveConflicts.review();return false;}
    if(window.JJTestWorkPay?.flushEdits&&!await JJTestWorkPay.flushEdits())return false;
    if(typeof cloudClient==='undefined'||!cloudClient||cloudAccountChanged){toast('Sign in with your usual account to sync.');return false;}
    if(!cloudLoadedForUser){
@@ -23,7 +24,7 @@
     if(!cloudSaveQueued)return true;
     if(cloudRetryCount>0)return false;
    }
-   if(!cloudSaveQueued && cloudBaseState && cloudValuesEqual(sharedCloudState(state),cloudBaseState)){
+   if(!cloudSaveQueued && cloudBaseState && matchesSharedState(state,cloudBaseState)){
     if(cloudPollInFlight){while(cloudPollInFlight)await wait(75);return !cloudSaveQueued && !cloudSaveInFlight && document.getElementById('cloudStatus')?.textContent==='Live';}
     setCloudStatus('Checking for updates…','saving');
     return await pollCloudState();
